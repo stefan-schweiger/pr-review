@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - **Expand all and Collapse all** in the header of the Files and Search panels open or fold every folder of the file tree, or every search result, at once ([#18](https://github.com/stefan-schweiger/pr-review/issues/18)). In All files, Expand all opens the folders with changes, as the tree starts: all of them would list the whole repository. In Search they take the place of the Expand all / Collapse all text beside the results count.
 - **Ask Claude in a file’s menu** (its ⋯ button, a right-click in the file tree, the file tab’s menu) puts the file over the Claude box for your next question ([#6](https://github.com/stefan-schweiger/pr-review/issues/6)).
