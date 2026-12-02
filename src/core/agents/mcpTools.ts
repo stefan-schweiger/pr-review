@@ -247,16 +247,17 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
     {
       title: 'Offer follow-up choices',
       description:
-        'Shows choices as buttons under your answer in PR Review, for one follow-up you could do there (add a review comment, mark files as viewed, show something…). ' +
-        'Write your whole answer first: the user reads it, and sees only each choice’s label and the start of its prompt, so a conclusion or what a comment would say belongs in the answer, not only in a prompt. ' +
-        'Call it as the last thing in your answer, at most once, instead of asking in words. It does not wait, and the buttons speak for themselves: write nothing after it. The choice the user clicks arrives as their next message.',
+        'Shows follow-up actions as buttons under your answer in PR Review: what you could do there next (add a review comment or a reply, resolve a thread, make a change, mark files as viewed, show something…). ' +
+        'Only after a complete answer: never instead of one, and never to ask whether to answer here or as a comment. The user reads your answer and sees only each choice’s label and the start of its prompt, so a conclusion or what a comment would say belongs in the answer. ' +
+        'Name each choice for the action (e.g. "Add as a review comment"); the user can dismiss the choices, so leave out "No". ' +
+        'Call it as the last thing in your answer, at most once. It does not wait, and the buttons speak for themselves: write nothing after it. The choice the user clicks arrives as their next message.',
       inputSchema: {
-        question: z.string().min(1).max(200).describe('One short line, e.g. "Leave a comment about the missing processors?"'),
+        question: z.string().min(1).max(200).describe('One short line, e.g. "Add this to your review?"'),
         choices: z
           .array(
             z.object({
-              label: z.string().min(1).max(40).describe('The button, e.g. "Yes, leave a comment"'),
-              prompt: z.string().min(1).max(2000).nullable().describe('What PR Review sends you when it is clicked, as the user would say it, e.g. "Yes, add that comment." Null for a choice that does nothing, like "No".'),
+              label: z.string().min(1).max(40).describe('The button, named for the action, e.g. "Add as a review comment"'),
+              prompt: z.string().min(1).max(2000).nullable().describe('What PR Review sends you when it is clicked, as the user would say it, e.g. "Add that as a review comment." (Null does nothing; leave such a choice out: the user can dismiss the choices.)'),
             }),
           )
           .min(1)
@@ -264,7 +265,19 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
       },
       annotations: { readOnlyHint: true },
     },
-    async () => text('PR Review shows these as buttons under your answer. End your turn now without another word (don’t describe the buttons): the choice the user clicks arrives as their next message.'),
+    async ({ choices }) => {
+      // Every bad offer so far came with one of these, in place of an answer: turned down, Claude answers first.
+      const idle = choices.filter((c) => c.prompt === null || /^(no|nope|not (now|yet)|cancel|skip|none|neither|dismiss)\b/i.test(c.label.trim()));
+      if (idle.length > 0) {
+        return fail(
+          `Not shown. Leave out ${idle.map((c) => `"${c.label}"`).join(', ')}: the user can dismiss the choices, so every choice is an action you would take. ` +
+            'Before offering again, check that your reply answers the user’s question in full; if it doesn’t, answer it first. Then call offer_choices last.',
+        );
+      }
+      return text(
+        'PR Review shows these as buttons under your answer. If your reply doesn’t answer the user’s question in full yet, answer it now; otherwise end your turn without another word (don’t describe the buttons). The choice the user clicks arrives as their next message.',
+      );
+    },
   );
 }
 

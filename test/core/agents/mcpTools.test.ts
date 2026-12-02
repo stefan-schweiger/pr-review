@@ -118,10 +118,16 @@ describe('PR Review MCP tools', () => {
     ]);
   });
 
-  it('offer_choices takes a short question and up to four choices, and tells Claude to end its answer', async () => {
+  it('offer_choices takes a short question and up to four actions, and tells Claude to answer first if it has not', async () => {
     const { call } = await connect(fakeBridge().bridge);
-    const ok = await call('offer_choices', { question: 'Leave a comment?', choices: [{ label: 'Yes, leave a comment', prompt: 'Yes, write it.' }, { label: 'No', prompt: null }] });
-    expect(ok).toEqual({ isError: false, text: expect.stringContaining('End your turn now') });
+    const ok = await call('offer_choices', { question: 'Add this to your review?', choices: [{ label: 'Add as a review comment', prompt: 'Add that as a review comment.' }] });
+    expect(ok).toEqual({ isError: false, text: expect.stringContaining('If your reply doesn’t answer the user’s question in full yet, answer it now; otherwise end your turn') });
+    // A choice that does nothing came with every offer made in place of an answer: it's turned down, with why.
+    const no = await call('offer_choices', { question: 'Leave a comment?', choices: [{ label: 'Yes, leave a comment', prompt: 'Yes, write it.' }, { label: 'No', prompt: null }] });
+    expect(no.isError).toBe(true);
+    expect(no.text).toContain('Not shown. Leave out "No"');
+    expect(no.text).toContain('if it doesn’t, answer it first');
+    expect((await call('offer_choices', { question: 'Now?', choices: [{ label: 'Not yet', prompt: 'Later.' }] })).isError).toBe(true);
     const five = Array.from({ length: 5 }, (_, i) => ({ label: `c${i}`, prompt: null }));
     expect((await call('offer_choices', { question: 'Too many?', choices: five })).isError).toBe(true);
   });

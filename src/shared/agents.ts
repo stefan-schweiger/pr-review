@@ -1,5 +1,5 @@
 import type { ContextMenuItem } from './ipc';
-import type { AgentRequest, ClaudeApp, ClaudeEffort, ClaudeModel, ClaudeModelChoice, ClaudeView, LineTarget, PrSnapshot, TextSelection } from './model';
+import type { AgentRequest, ClaudeApp, ClaudeEffort, ClaudeMode, ClaudeModel, ClaudeModelChoice, ClaudeView, LineTarget, PrSnapshot, TextSelection } from './model';
 
 /** The Claude apps a pull request's session opens in, by name. */
 export const CLAUDE_APPS: Record<ClaudeApp, { name: string }> = {
@@ -98,6 +98,19 @@ export function askPrefix(text: string): string | null {
   return m ? text.slice(m[0].length).replace(/^"(.*)"$/s, '$1') : null;
 }
 
+/** The modes, in the order the menu lists them, with what each lets Claude do. */
+export const CLAUDE_MODES: { mode: ClaudeMode; label: string; description: string }[] = [
+  { mode: 'manual', label: 'Manual', description: 'Claude asks before each edit and command' },
+  { mode: 'acceptEdits', label: 'Edit automatically', description: 'Claude edits files without asking, and asks before commands' },
+  { mode: 'plan', label: 'Plan', description: 'Claude explores the code and presents a plan before changing anything' },
+  { mode: 'auto', label: 'Auto', description: 'Claude does what passes a safety check, and asks about anything risky' },
+];
+
+/** The mode Claude runs in: the one chosen, except that while you review it can't edit, so "Edit automatically" asks. */
+export function effectiveMode(mode: ClaudeMode, editing: boolean): ClaudeMode {
+  return !editing && mode === 'acceptEdits' ? 'manual' : mode;
+}
+
 /** What the app adds to a line ask: the lines, and the review threads on them. */
 export interface LineContext {
   code: string | null;
@@ -159,6 +172,11 @@ export function asks(view: ClaudeView): Ask[] {
 const CONTEXT = '--- PR Review context ---';
 /** How a line question's context names the text you selected on the line (read back by `readPrompt`). */
 const SELECTED = 'Selected on these lines: ';
+/**
+ * The last line of every prompt's context, right by the question: Claude reads it there even in a long session whose
+ * earlier answers did otherwise.
+ */
+const ANSWER_FIRST = 'Answer the user’s words above in your reply first, in full: a question gets its answer, not an offer to leave a comment.';
 /** How a header says the lines are in Local changes (see `LineTarget.local`). */
 const LOCAL = ' in local changes';
 
@@ -227,18 +245,19 @@ export function claudeSystemPrompt(snapshot: PrSnapshot): string {
         `- A request to change the code: change the files (see the last rule). A request for a review comment: add exactly one with the pr-review tool add_draft (pr "${key}"; for lines, where their context says), and say in your reply what it says.`,
       ]
     : [
-        'The checkout is read only: it follows the pull request’s latest push. Don’t change files; the user can switch PR Review to Contribute (on the branch) for that.',
+        'The checkout is read only: it follows the pull request’s latest push. Don’t change files; the user can switch PR Review to Contribute (on the branch) for that. You may run commands to check something (a query, a test, a script that only reads), but none that change the checkout.',
         `- A request for a comment, or for a change to the code or its wording (rephrase, rename, fix, suggest…): add exactly one review comment with the pr-review tool add_draft (pr "${key}"; for lines, where their context says), and say in your reply what it says.`,
       ];
   return [
     `You are working inside PR Review, the macOS app where the user reviews GitHub pull request ${details.url} (PR Review key "${key}"). It is checked out at ${worktree.path}, your working directory: use it instead of creating another worktree.`,
     `Prompts from PR Review start with a header: "PR Review · request", "PR Review · <path>, new|old lines A–B" for a question about those lines (ending "${LOCAL}" for lines of the checkout's own changes, which aren't on GitHub), "PR Review · thread <id> on <path>…" for one about a review thread, or "PR Review · file <path>" for one about a file. After the user's words, "${CONTEXT}" gives the thread, the lines' code, the review comments on them and where a new comment there goes.`,
+    'First, above every other rule: answer what the user asked in your reply, completely, before anything else: what you found, and for a possible comment what it would say. Never answer a question with an offer to leave a comment, never ask whether to answer here or as a comment, and never offer choices instead of an answer: the user reads your answer, not the choices’ prompts. This holds even where earlier answers in this conversation did otherwise: don’t follow them.',
     'How to respond: decide from each request whether it asks a question, asks you to do something in PR Review, or asks for a review comment.',
     '- A question, or a request to check, investigate or explain something: answer it in your reply only. Do not add a review comment, even if you find a problem: describe it in the answer, and the user can ask for a comment.',
     '- A request to do something in PR Review (mark files as viewed, show or find a file, a line, a comment or where something is): do it with the pr-review tools (set_viewed, show_in_app, search_code with show), then say in one line what you did. get_pr lists the files, which are viewed, and the review threads.',
     change[1]!,
     `- A reply to a review thread: add exactly one with the pr-review tool add_reply (pr "${key}", the thread's id: a prompt about a thread names it in its header), never with add_draft, which would start a new thread; say in your reply what it says. A request to resolve a thread: resolve_thread with its id. Replies and resolving go out when the user submits the review.`,
-    'If your answer leads to one follow-up you could do in PR Review (a review comment, a reply, resolving a thread, marking files as viewed, showing something), offer it with the pr-review tool offer_choices instead of asking in words. When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it that way. Your answer comes first and is complete on its own: what you found, and for a comment what it would say. The user reads your answer, not the choices’ prompts, so never leave a conclusion to a choice. Call offer_choices last, with a short question and its choices (e.g. "Yes, leave a comment", with the prompt to send you, and "No"), and write nothing after it: no word about the buttons.',
+    `After a complete answer, if it leads to something you could do in PR Review, offer it with the pr-review tool offer_choices, as the last thing in your answer, with nothing after it (no word about the buttons). Name each choice for the action itself, e.g. "Add as a review comment", "Add as a reply", "Resolve the thread", "Mark them as viewed", with the prompt to send you; PR Review lets the user dismiss the choices, so leave out "No". When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it.${branch ? ' While the user contributes, when your answer suggests a change to the code, offer "Make this change" (you change the files) first, then the review comment.' : ''}`,
     'When a request needs reading across many files, have a subagent do the search and keep only what it found, so this conversation stays short. Keep answers short: the user reads them in a side panel.',
     'Never post review comments, reviews or replies to GitHub, or resolve threads there, yourself: they go to the user’s review as drafts (add_draft, add_reply, resolve_thread), and the user submits them.',
     change[0]!,
@@ -261,7 +280,7 @@ function linesContext(t: LineTarget, context: LineContext | null, selection?: Te
     ...(threads.length > 0 ? ['Review comments already on these lines:', ...threads.map((c) => `- ${c.author}: ${c.body.replace(/\s+/g, ' ').trim()}`)] : []),
     t.local
       ? 'These lines aren’t on GitHub, so they can’t take a review comment.'
-      : `A comment on these lines goes there: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`,
+      : `If the user asks for a review comment on these lines: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`,
   ].join('\n');
 }
 
@@ -269,7 +288,7 @@ function linesContext(t: LineTarget, context: LineContext | null, selection?: Te
 function fileContext(path: string): string {
   return [
     `The file ${path}, which the user picked or has open in PR Review: read it in the worktree. "This file" or "here" in the question means it.`,
-    `A comment on one of its lines goes there: add_draft (path "${path}", the line, side "RIGHT"); only lines the pull request shows in its diff can take one.`,
+    `If the user asks for a comment on one of its lines: add_draft (path "${path}", the line, side "RIGHT"); only lines the pull request shows in its diff can take one.`,
   ].join('\n');
 }
 
@@ -283,8 +302,8 @@ function threadContext(id: string, path: string, t: LineTarget | null, context: 
     `The review thread on ${where}:`,
     ...(context?.threads ?? []).map((c) => `- ${c.author}: ${c.body.replace(/\s+/g, ' ').trim()}`),
     ...(context?.addressed ? ['PR Review shows this thread as likely addressed: the code changed since its last comment.'] : []),
-    `A reply in this thread: add_reply (thread "${id}"). Resolving it: resolve_thread (thread "${id}").`,
-    ...(t ? ['The code there:', '```', context?.code ?? '(lines unavailable)', '```', `A new comment on these lines goes there: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`] : []),
+    `If the user asks for a reply in this thread: add_reply (thread "${id}"); to resolve it: resolve_thread (thread "${id}").`,
+    ...(t ? ['The code there:', '```', context?.code ?? '(lines unavailable)', '```', `If the user asks for a new comment on these lines: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`] : []),
   ].join('\n');
 }
 
@@ -303,5 +322,5 @@ export function claudePrompt(request: AgentRequest, context: LineContext | null 
         : request.kind === 'file' && request.file
           ? fileContext(request.file.path)
           : null;
-  return [promptHeader(request), '', words, ...(about ? ['', CONTEXT, about] : [])].join('\n');
+  return [promptHeader(request), '', words, ...(about ? ['', CONTEXT, about, ANSWER_FIRST] : [])].join('\n');
 }

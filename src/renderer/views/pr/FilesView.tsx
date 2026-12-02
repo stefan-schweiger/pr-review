@@ -20,14 +20,14 @@ import { useFindInView } from '../../diff/useFindInView';
 import { FindBar } from './FindBar';
 import { FileTree } from './FileTree';
 import { SearchPanel } from './SearchPanel';
-import { Octicon } from '../../components/octicons';
+import { CommentAiIcon, Octicon } from '../../components/octicons';
 import { useTextSelectionContext } from '../../diff/useTextSelectionContext';
-import { type Activity, ActivityBar, ActivityCount, ActivityLoading } from './ActivityBar';
+import { type Activity, ActivityBar, ActivityCount } from './ActivityBar';
 import { CommitsView } from './CommitsView';
 import { Overview } from './Overview';
 import { openSettings } from '../../state/tabs';
-import { useSessions } from '../../state/sessions';
-import { ClaudeSpinner, DetailsPanel, SidePanel, toggleDetails, toggleSidePanel, useClaudeWorking, useSidePanelShows } from './SidePanel';
+import { useClaudeView, useSessions } from '../../state/sessions';
+import { DetailsPanel, SidePanel, toggleDetails, toggleSidePanel, useClaudeWorking, useSidePanelShows } from './SidePanel';
 import { useClaudeSettings } from '../../state/claude';
 import { treeCompare } from './treeOrder';
 
@@ -495,7 +495,6 @@ function ContentSkeleton({ prKey, what }: { prKey: string; what: string }) {
 export function FilesView({ pr, snapshot, active = true }: { pr: PrPreview; snapshot: PrSnapshot | undefined; active?: boolean }) {
   const key = pr.key;
   const ui = usePrUi(key);
-  const loaded = snapshot !== undefined;
   const [help, setHelp] = useState(false);
   const toggleHelp = useCallback(() => setHelp((h) => !h), []);
   const overview = prView(ui) === 'overview';
@@ -513,9 +512,20 @@ export function FilesView({ pr, snapshot, active = true }: { pr: PrPreview; snap
   const commentsShown = useSidePanelShows(key, 'comments');
   const claudeShown = useSidePanelShows(key, 'claude');
   const working = useClaudeWorking(key);
+  // Claude asks to do something and waits for your answer.
+  const asking = (useClaudeView(key)?.permissions.length ?? 0) > 0;
+  // Claude finished while you weren't looking at its conversation (another panel, tab or window): its sparkle stays
+  // blue until you open it.
+  const claudeSeen = claudeShown && active;
+  const wasWorking = useRef(working);
+  useEffect(() => {
+    if (wasWorking.current && !working && !claudeSeen) updateUi(key, { claudeAnswered: true });
+    wasWorking.current = working;
+  }, [key, working, claudeSeen]);
+  useEffect(() => {
+    if (claudeSeen && ui.claudeAnswered) updateUi(key, { claudeAnswered: false });
+  }, [key, claudeSeen, ui.claudeAnswered]);
   const unresolved = snapshot ? snapshot.threads.filter((t) => !t.isResolved).length : 0;
-  // On what needs the checkout, until it's there.
-  const pending = loaded ? undefined : <ActivityLoading />;
   const sidebarShows = (id: 'files' | 'search') => !covered && ui.showTree && ui.sidebar === id;
   const showSidebar = (id: 'files' | 'search') =>
     updateUi(key, (u) => (sidebarShows(id) ? { showTree: false } : { view: 'files', showTree: true, sidebar: id, ...(id === 'search' ? { searchFocusSeq: u.searchFocusSeq + 1 } : {}) }));
@@ -531,15 +541,14 @@ export function FilesView({ pr, snapshot, active = true }: { pr: PrPreview; snap
       active: overview,
       onClick: () => (overview ? backToFiles() : updateUi(key, { view: 'overview' })),
     },
-    { id: 'files', label: 'Files', title: 'Files (⇧⌘E)', icon: <Icon name="file" size={20} />, active: sidebarShows('files'), badge: pending, onClick: () => showSidebar('files') },
-    { id: 'search', label: 'Search', title: 'Find in files (⇧⌘F)', icon: <Icon name="search" size={20} />, active: sidebarShows('search'), badge: pending, onClick: () => showSidebar('search') },
+    { id: 'files', label: 'Files', title: 'Files (⇧⌘E)', icon: <Icon name="file" size={20} />, active: sidebarShows('files'), onClick: () => showSidebar('files') },
+    { id: 'search', label: 'Search', title: 'Find in files (⇧⌘F)', icon: <Icon name="search" size={20} />, active: sidebarShows('search'), onClick: () => showSidebar('search') },
     {
       id: 'commits',
       label: 'Commits',
       title: 'Commits, in place of the files',
       icon: <Octicon name="git-commit" size={20} />,
       active: commits,
-      badge: pending,
       onClick: () => (commits ? backToFiles() : updateUi(key, { view: 'files', sidebar: 'commits' })),
     },
   ];
@@ -564,18 +573,24 @@ export function FilesView({ pr, snapshot, active = true }: { pr: PrPreview; snap
       title: 'Review comments (⇧⌘C)',
       icon: <Octicon name="comment-discussion" size={20} />,
       active: commentsShown,
-      badge: pending ?? (unresolved > 0 ? <ActivityCount n={unresolved} /> : undefined),
+      badge: unresolved > 0 ? <ActivityCount n={unresolved} /> : undefined,
       onClick: () => toggleSidePanel(key, 'comments'),
     },
     ...(claudeOn
       ? [
           {
             id: 'claude',
-            label: 'Claude',
-            title: 'The conversation with Claude about this pull request (⇧⌘A)',
-            icon: <Octicon name="comment-ai" size={20} />,
+            label: asking ? 'Claude, waiting for your answer' : working ? 'Claude, working' : ui.claudeAnswered ? 'Claude, has answered' : 'Claude',
+            title: `The conversation with Claude about this pull request (⇧⌘A)${asking ? ': Claude asks something' : working ? ': Claude is working' : ui.claudeAnswered ? ': Claude has answered' : ''}`,
+            // While Claude works its sparkle twinkles in the accent colour (with Reduce motion it only fades); once it
+            // has answered and you haven't looked yet, the sparkle stays in that colour.
+            icon: (
+              <CommentAiIcon
+                size={20}
+                sparkleClassName={asking || (!working && ui.claudeAnswered) ? 'fill-accent' : working ? 'fill-accent [transform-box:fill-box] origin-center animate-twinkle motion-reduce:animate-twinkle-fade' : undefined}
+              />
+            ),
             active: claudeShown,
-            badge: pending ?? (working ? <ClaudeSpinner /> : undefined),
             onClick: () => toggleSidePanel(key, 'claude'),
           },
         ]

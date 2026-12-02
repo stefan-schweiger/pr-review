@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { ClaudeBackgroundTask } from '../../shared/model';
+import { permissionAsk, type PermissionRequest } from '../../core/agents/permissions';
+import type { ClaudeBackgroundTask, ClaudeMode, ClaudePermissionAsk } from '../../shared/model';
 
 /** The Claude Code CLI: `claude` on the PATH, or PR_REVIEW_CLAUDE (automated runs use a stand-in). */
 export const claudeBin = (): string => process.env.PR_REVIEW_CLAUDE || 'claude';
@@ -48,14 +50,17 @@ export const CLAUDE_ALLOWED = [
  */
 export const CLAUDE_DENIED = ['Bash(gh api:*)', 'Bash(gh pr comment:*)', 'Bash(gh pr review:*)', 'Edit', 'Write', 'NotebookEdit', 'AskUserQuestion'];
 
-/**
- * While you contribute (the pull request checked out on its branch, `CheckoutMode`): changing files, and committing
- * and pushing them, which Claude does only when you ask (its instructions say so).
- */
-export const CLAUDE_EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit', 'Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git push:*)'];
+/** Changing files: only while you contribute (the pull request checked out on its branch, `CheckoutMode`). */
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+
+/** Never while you review either: PR Review's own worktree follows the pull request, so nothing is committed there. */
+const REVIEW_DENIED = ['Bash(git add:*)', 'Bash(git commit:*)', 'Bash(git push:*)'];
 
 /** Never, even when contributing. Rules match a command's start, so these catch the usual spellings; the instructions do the rest. */
 const CLAUDE_EDIT_DENIED = ['Bash(git push --force:*)', 'Bash(git push -f:*)', 'Bash(git push --force-with-lease:*)'];
+
+/** A mode as Claude Code's permission requests and mode changes name it (Manual is its default mode). */
+const sdkMode = (mode: ClaudeMode): string => (mode === 'manual' ? 'default' : mode);
 
 export interface ClaudeProcessOptions {
   sessionId: string;
@@ -73,6 +78,8 @@ export interface ClaudeProcessOptions {
   systemPrompt: string;
   /** The checkout is on the branch, for contributing: Claude may change files, and commit and push when asked. */
   editing?: boolean;
+  /** How freely Claude acts (already what it can be in this checkout, see `effectiveMode`). */
+  mode: ClaudeMode;
   /** PR Review's MCP server, with the headers that say who calls it. */
   mcp: { url: string; headers: Record<string, string> };
   /** Claude started a turn (for a prompt the app sent, or one it had queued). */
@@ -81,6 +88,10 @@ export interface ClaudeProcessOptions {
   onResult(error: string | null, contextWindow?: number): void;
   /** What Claude has running in the background now, whenever that changes (empty when the last one ends). */
   onBackground(tasks: ClaudeBackgroundTask[]): void;
+  /** Claude asks to do something and waits for the answer (`answer`). */
+  onPermission(ask: ClaudePermissionAsk): void;
+  /** A question it asked no longer stands (the turn was stopped). */
+  onPermissionGone(id: string): void;
 }
 
 export interface ClaudeProcess {
@@ -92,6 +103,10 @@ export interface ClaudeProcess {
   close(): void;
   /** Stops it now, with what it started (the app is quitting). */
   kill(): void;
+  /** Answers what Claude asked (`onPermission`): allowed, and with `mode` going on in that mode (as approving a plan does), or denied. */
+  answer(id: string, allow: boolean, mode?: ClaudeMode): void;
+  /** Switches the mode for what Claude does next, without starting again. */
+  setMode(mode: ClaudeMode): void;
   /** Resolves when the process has exited: null, or why it failed. */
   readonly ended: Promise<string | null>;
 }
@@ -102,7 +117,7 @@ const STDERR_LIMIT = 4000;
  * The arguments for a long-running headless session: prompts arrive as stream-json lines on stdin (the Agent SDK's
  * `SDKUserMessage`), answers stream back as stream-json. No --bare: reviews need your skills, hooks and CLAUDE.md.
  */
-export function claudeArgs(o: Omit<ClaudeProcessOptions, 'onTurn' | 'onResult' | 'onBackground' | 'cwd' | 'env'>): string[] {
+export function claudeArgs(o: Omit<ClaudeProcessOptions, 'onTurn' | 'onResult' | 'onBackground' | 'onPermission' | 'onPermissionGone' | 'cwd' | 'env'>): string[] {
   return [
     '-p',
     '--input-format',
@@ -113,12 +128,15 @@ export function claudeArgs(o: Omit<ClaudeProcessOptions, 'onTurn' | 'onResult' |
     ...(o.isNew ? ['--session-id', o.sessionId, ...(o.title ? ['--name', o.title] : [])] : ['--resume', o.sessionId]),
     '--mcp-config',
     JSON.stringify({ mcpServers: { 'pr-review': { type: 'http', url: o.mcp.url, headers: o.mcp.headers } } }),
+    // The mode decides the rest; what it would ask about comes to the app (stdio), which asks you in the conversation.
     '--permission-mode',
-    'dontAsk',
+    o.mode,
+    '--permission-prompt-tool',
+    'stdio',
     '--allowedTools',
-    (o.editing ? [...CLAUDE_ALLOWED, ...CLAUDE_EDIT_TOOLS] : CLAUDE_ALLOWED).join(','),
+    CLAUDE_ALLOWED.join(','),
     '--disallowedTools',
-    (o.editing ? [...CLAUDE_DENIED.filter((t) => !CLAUDE_EDIT_TOOLS.includes(t)), ...CLAUDE_EDIT_DENIED] : CLAUDE_DENIED).join(','),
+    (o.editing ? [...CLAUDE_DENIED.filter((t) => !EDIT_TOOLS.includes(t)), ...CLAUDE_EDIT_DENIED] : [...CLAUDE_DENIED, ...REVIEW_DENIED]).join(','),
     ...(o.model ? ['--model', o.model] : []),
     ...(o.effort ? ['--effort', o.effort] : []),
     '--append-system-prompt',
@@ -144,6 +162,9 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
   let stderr = '';
   // Background tasks a subagent started: their end goes to that subagent, not to a turn of the conversation.
   const nested = new Set<string>();
+  // What Claude asked and waits for: the tool's input goes back with an Allow.
+  const asked = new Map<string, Record<string, unknown>>();
+  const write = (message: unknown) => void child.stdin.write(`${JSON.stringify(message)}\n`);
   createInterface({ input: child.stdout }).on('line', (line) => {
     let msg: {
       type?: string;
@@ -155,6 +176,8 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
       tasks?: ListedTask[];
       task_id?: string;
       status?: string;
+      request_id?: string;
+      request?: PermissionRequest & { subtype?: string };
     };
     try {
       msg = JSON.parse(line) as typeof msg;
@@ -162,6 +185,16 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
       return;
     }
     if (msg.type === 'system' && msg.subtype === 'init') o.onTurn();
+    if (msg.type === 'control_request' && msg.request?.subtype === 'can_use_tool' && msg.request_id) {
+      asked.set(msg.request_id, msg.request.input ?? {});
+      o.onPermission(permissionAsk(msg.request_id, msg.request, o.cwd));
+      return;
+    }
+    if (msg.type === 'control_cancel_request' && msg.request_id) {
+      asked.delete(msg.request_id);
+      o.onPermissionGone(msg.request_id);
+      return;
+    }
     // The whole set each time it changes (Claude Code's level signal); ambient ones are watchers, not work.
     if (msg.type === 'system' && msg.subtype === 'background_tasks_changed' && Array.isArray(msg.tasks)) {
       for (const t of msg.tasks) if (t.parent_task_id) nested.add(t.task_id);
@@ -192,6 +225,16 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
   });
   return {
     send: (prompt) => void child.stdin.write(promptLine(o.sessionId, prompt)),
+    answer: (id, allow, mode) => {
+      const input = asked.get(id);
+      if (!input) return;
+      asked.delete(id);
+      const response = allow
+        ? { behavior: 'allow', updatedInput: input, ...(mode ? { updatedPermissions: [{ type: 'setMode', mode: sdkMode(mode), destination: 'session' }] } : {}) }
+        : { behavior: 'deny', message: 'The user declined this in PR Review.' };
+      write({ type: 'control_response', response: { subtype: 'success', request_id: id, response } });
+    },
+    setMode: (mode) => write({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'set_permission_mode', mode: sdkMode(mode) } }),
     interrupt: () => void child.kill('SIGINT'),
     close: () => void child.stdin.end(),
     kill: () => {

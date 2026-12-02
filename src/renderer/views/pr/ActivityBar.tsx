@@ -10,7 +10,7 @@ export interface Activity {
   icon: ReactNode;
   /** Its view is the one showing in the panel. */
   active: boolean;
-  /** A count or a spinner in its corner. */
+  /** A count in its corner. */
   badge?: ReactNode;
   onClick(): void;
 }
@@ -50,9 +50,4 @@ export function ActivityBar({ label, edge, items, bottom = [] }: { label: string
 export function ActivityCount({ n, tone = 'accent' }: { n: number | string; tone?: 'accent' | 'bad' | 'warn' }) {
   const colours = { accent: 'bg-accent text-ink', bad: 'bg-del text-ink', warn: 'bg-warn text-ink' }[tone];
   return <span className={cx('grid place-items-center min-w-4 h-4 px-1 rounded-full text-[10px] font-semibold leading-none', colours)}>{typeof n === 'number' && n > 99 ? '99+' : n}</span>;
-}
-
-/** A spinner in an activity icon's corner: what it shows is still loading (the pull request is being checked out). */
-export function ActivityLoading() {
-  return <span role="img" aria-label="Loading" className="block w-2.5 h-2.5 rounded-full border-2 border-line-2 border-t-accent animate-spin" />;
 }

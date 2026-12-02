@@ -3,7 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { SessionLine } from '../../core/agents/conversation';
-import type { ClaudeApp } from '../../shared/model';
+import type { ClaudeApp, ClaudeSessionSummary } from '../../shared/model';
 
 /** A Claude Code process that has a session open, as Claude Code registers it in `~/.claude/sessions/<pid>.json`. */
 export interface OpenSession {
@@ -161,4 +161,19 @@ export async function sessionMessages(sessionId: string, dir: string): Promise<S
   const { getSessionMessages } = await sdk();
   const here = (await getSessionMessages(sessionId, { dir })) as SessionLine[];
   return here.length > 0 ? here : ((await getSessionMessages(sessionId)) as SessionLine[]);
+}
+
+/** Claude Code's sessions for `dir`'s repository (its clone and all its worktrees), most recently changed first. */
+export async function repositorySessions(dir: string, limit = 40): Promise<ClaudeSessionSummary[]> {
+  const { listSessions } = await sdk();
+  const sessions = await listSessions({ dir, includeWorktrees: true, limit });
+  return sessions
+    .sort((a, b) => b.lastModified - a.lastModified)
+    .map((s) => ({ id: s.sessionId, title: s.customTitle || s.summary || s.firstPrompt || 'Untitled session', changedAt: s.lastModified, branch: s.gitBranch ?? null, folder: s.cwd ?? null }));
+}
+
+/** A copy of session `id`, its whole conversation under a new id, named `title`; the original stays as it is. */
+export async function forkClaudeSession(id: string, title: string): Promise<string> {
+  const { forkSession } = await sdk();
+  return (await forkSession(id, { title })).sessionId;
 }

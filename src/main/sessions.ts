@@ -30,10 +30,10 @@ import { claudeModels, knownContextWindow } from './agents/claudeModels';
 import { startMcpServer, type RunningMcpServer } from './mcpServer';
 import { McpTokenStore } from './mcpToken';
 import { claudePrompt, claudeSystemPrompt, sessionTitle, type LineContext } from '../shared/agents';
-import { claimSession, openElsewhere, sessionChangedAt, sessionMessages, takeFromTerminal } from './agents/claudeSessions';
+import { claimSession, forkClaudeSession, openElsewhere, repositorySessions, sessionChangedAt, sessionMessages, takeFromTerminal } from './agents/claudeSessions';
 import { claudeBin, claudeScratchDir, startClaude } from './agents/claudeProcess';
 import { openInClaude } from './agents/openClaude';
-import { PrClaude } from './agents/prClaude';
+import { PrClaude, SWITCH_REFUSED } from './agents/prClaude';
 
 export interface RegistryHost {
   userDataDir: string;
@@ -691,6 +691,21 @@ export class SessionRegistry implements ReviewBridge {
       openClaudeIn: (key, app) => this.openClaudeIn(key, app),
       hideAskMarker: (key, exchangeId) => this.claudeFor(key).hideMarker(exchangeId),
       dismissClaudeOffer: (key, exchangeId) => this.claudeFor(key).dismissOffer(exchangeId),
+      newClaudeConversation: (key) => this.claudeFor(key).useSession(null),
+      chooseClaudeMode: (key, mode) => this.claudeFor(key).chooseMode(mode),
+      answerClaudePermission: (key, id, allow, then) => this.claudeFor(key).answerPermission(id, allow, then),
+      // The repository's sessions: its clone's and every worktree's (Claude Code keeps them by folder).
+      claudeSessions: async (key) => {
+        const dir = this.session(key).current?.worktree.path;
+        return dir ? repositorySessions(dir) : [];
+      },
+      continueClaudeSession: async (key, id, fork) => {
+        const claude = this.claudeFor(key);
+        // Checked before forking, so a refusal leaves no copy behind.
+        if (!claude.canSwitch()) throw new Error(SWITCH_REFUSED);
+        const snap = this.session(key).current;
+        await claude.useSession(fork ? await forkClaudeSession(id, (snap && sessionTitle(String(snap.ref.number), snap.details.title)) ?? key) : id);
+      },
       chooseClaudeModel: (key, choice) => this.claudeFor(key).chooseModel(choice),
       claudeModels: () => claudeModels(),
       mcpStatus: () => this.mcpStatus(),

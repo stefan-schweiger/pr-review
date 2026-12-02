@@ -54,6 +54,10 @@ export interface PrUi {
    * Claude" on it), or a file (from its menu). `seq` focuses the box again.
    */
   claudeRef: { kind: 'thread'; threadId: string; seq: number } | { kind: 'file'; path: string; seq: number } | null;
+  /** Claude finished while its conversation wasn't on screen: its icon's sparkle stays blue until you open it. */
+  claudeAnswered: boolean;
+  /** The dialog that lists Claude Code sessions to continue the conversation in. */
+  showClaudeSessions: boolean;
   /** A question the Claude conversation should scroll to and highlight; `seq` repeats a jump to the same one. */
   focusAsk: { id: string; seq: number } | null;
   showVersions: boolean;
@@ -108,6 +112,8 @@ const DEFAULT_UI: PrUi = {
   showMerge: false,
   showRuns: false,
   claudeRef: null,
+  claudeAnswered: false,
+  showClaudeSessions: false,
   focusAsk: null,
   pendingCompare: null,
   sidebar: 'files',

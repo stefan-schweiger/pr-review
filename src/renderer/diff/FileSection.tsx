@@ -324,8 +324,20 @@ export function FileSection({ snapshot, file, threadCount }: { snapshot: PrSnaps
   const defaultCollapsed = file.viewed === 'VIEWED' || file.generated;
   const collapsed = ui.collapsed[file.path] ?? defaultCollapsed;
   const [ref, visible] = useVisible();
+  const header = useRef<HTMLDivElement>(null);
   const viewed = file.viewed === 'VIEWED';
-  const toggleCollapsed = () => updateUi(key, (u) => ({ collapsed: { ...u.collapsed, [file.path]: !collapsed } }));
+  /**
+   * Collapses or expands the file. Collapsing one you've scrolled into (its header pinned at the top) would leave you as
+   * far down as you were, somewhere in the files below: its header goes back to the top instead, with the next file
+   * right under it, as on github.com.
+   */
+  const setCollapsed = (to: boolean) => {
+    const section = ref.current;
+    const pinned = to && section && header.current ? header.current.getBoundingClientRect().top > section.getBoundingClientRect().top + 1 : false;
+    updateUi(key, (u) => ({ collapsed: { ...u.collapsed, [file.path]: to } }));
+    if (pinned) requestAnimationFrame(() => section?.scrollIntoView({ block: 'start' }));
+  };
+  const toggleCollapsed = () => setCollapsed(!collapsed);
   const dir = file.path.includes('/') ? file.path.slice(0, file.path.lastIndexOf('/') + 1) : '';
   const name = file.path.slice(dir.length);
   const renamed = !!file.oldPath && file.oldPath !== file.path;
@@ -337,7 +349,7 @@ export function FileSection({ snapshot, file, threadCount }: { snapshot: PrSnaps
   return (
     <section ref={ref} id={`file-${file.path}`} aria-label={file.path} className="border border-line-2 rounded-[9px] bg-panel overflow-clip">
       {/* Square on purpose: the section's clip rounds it at rest; rounded corners of its own let scrolled code show through while it's pinned. */}
-      <div className={cx('sticky top-0 z-10 flex items-center gap-x-2.5 px-3 py-2 bg-subtle whitespace-nowrap', !collapsed && 'border-b border-line-2')}>
+      <div ref={header} className={cx('sticky top-0 z-10 flex items-center gap-x-2.5 px-3 py-2 bg-subtle whitespace-nowrap', !collapsed && 'border-b border-line-2')}>
         <button type="button" aria-label={collapsed ? `Expand ${file.path}` : `Collapse ${file.path}`} onClick={toggleCollapsed} className="grid place-items-center w-[22px] h-[22px] rounded text-muted hover:text-fg cursor-pointer">
           <Icon name="chevron" size={13} rotate={collapsed ? -90 : 0} />
         </button>
@@ -391,7 +403,7 @@ export function FileSection({ snapshot, file, threadCount }: { snapshot: PrSnaps
             checked={viewed}
             onChange={() => {
               void api.setViewed(key, [file.path], !viewed);
-              updateUi(key, (u) => ({ collapsed: { ...u.collapsed, [file.path]: !viewed } }));
+              setCollapsed(!viewed);
             }}
             style={{ accentColor: 'var(--c-accent)' }}
           />

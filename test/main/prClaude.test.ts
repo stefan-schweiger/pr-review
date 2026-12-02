@@ -10,18 +10,22 @@ interface FakeProcess extends ClaudeProcess {
   options: ClaudeProcessOptions;
   sent: string[];
   calls: string[];
+  /** Answers to what Claude asked: id, allowed, and the mode to go on in. */
+  answers: [string, boolean, string | undefined][];
+  /** Modes switched to while it ran. */
+  modes: string[];
   exit(error: string | null): void;
 }
 
 /** A PR's Claude with a stand-in session (lines by id), pointer, and `claude` processes the test drives. */
 function setup(start: { sessionId?: string; exists?: boolean } = {}) {
-  let pointer: ClaudePointer = { sessionId: start.sessionId ?? null, hiddenMarkers: [], dismissedOffers: [], modelChoice: null };
+  let pointer: ClaudePointer = { sessionId: start.sessionId ?? null, hiddenMarkers: [], dismissedOffers: [], modelChoice: null, mode: null };
   const sessions = new Map<string, SessionLine[]>();
   if (start.sessionId && start.exists !== false) sessions.set(start.sessionId, []);
   let version = 0;
   let claimed: ClaudeApp | null = null;
   let terminalAnswering = false;
-  let settings: ClaudeSettings = { enabled: true, model: '', effort: '' };
+  let settings: ClaudeSettings = { enabled: true, model: '', effort: '', mode: 'manual' };
   const processes: FakeProcess[] = [];
   const views: ClaudeView[] = [];
   /** Context windows by model, as Claude Code's list of models would say. */
@@ -52,7 +56,11 @@ function setup(start: { sessionId?: string; exists?: boolean } = {}) {
         options,
         sent: [],
         calls: [],
+        answers: [],
+        modes: [],
         send: (prompt) => void proc.sent.push(prompt),
+        answer: (id, allow, mode) => void proc.answers.push([id, allow, mode]),
+        setMode: (mode) => void proc.modes.push(mode),
         interrupt: () => void proc.calls.push('interrupt'),
         close: () => {
           proc.calls.push('close');
@@ -300,6 +308,74 @@ describe('PrClaude', () => {
     await vi.waitFor(() => expect(claude.view().waitingFor).toBe('desktop'));
     claude.ask(ask('two'));
     expect(claude.view().pending.map((p) => p.request.prompt)).toEqual(['one', 'two']);
+  });
+
+  it('starts the conversation over on a new session or goes on in another, keeping its model; not while Claude answers', async () => {
+    const { claude, processes, answer, pointer } = setup({ sessionId: 's1' });
+    await claude.chooseModel({ model: 'claude-haiku-5-5', effort: 'low' });
+    claude.ask(ask('one'));
+    await vi.waitFor(() => expect(processes[0]?.sent).toHaveLength(1));
+    processes[0]!.options.onTurn();
+    expect(claude.canSwitch()).toBe(false);
+    await expect(claude.useSession(null)).rejects.toThrow('Claude is answering');
+    answer(processes[0]!);
+    await vi.waitFor(() => expect(claude.view().exchanges).toHaveLength(1));
+    await claude.hideMarker(claude.view().exchanges[0]!.id);
+
+    await claude.useSession(null);
+    expect(pointer()).toEqual({ sessionId: null, hiddenMarkers: [], dismissedOffers: [], modelChoice: { model: 'claude-haiku-5-5', effort: 'low' }, mode: null });
+    expect(claude.view()).toMatchObject({ sessionId: null, exchanges: [], pending: [], context: null });
+    expect(processes[0]!.calls).toContain('close');
+    // The next question starts a new session.
+    claude.ask(ask('two'));
+    await vi.waitFor(() => expect(processes[1]?.sent).toHaveLength(1));
+    expect(processes[1]!.options).toMatchObject({ isNew: true, model: 'claude-haiku-5-5' });
+    expect(processes[1]!.options.sessionId).not.toBe('s1');
+    answer(processes[1]!);
+
+    // Going on in the first session shows its conversation again, and the next question resumes it.
+    await vi.waitFor(() => expect(claude.canSwitch()).toBe(true));
+    await claude.useSession('s1');
+    expect(claude.view().exchanges.map((e) => e.request.prompt)).toEqual(['one']);
+    claude.ask(ask('three'));
+    await vi.waitFor(() => expect(processes[2]?.sent).toHaveLength(1));
+    expect(processes[2]!.options).toMatchObject({ sessionId: 's1', isNew: false });
+  });
+
+  it('shows what Claude asks and sends your answer; a plan approved with a mode, or a mode chosen, applies at once', async () => {
+    const { claude, processes, pointer, changeSettings } = setup({ sessionId: 's1' });
+    changeSettings({ mode: 'plan' });
+    claude.ask(ask('run the checks'));
+    await vi.waitFor(() => expect(processes[0]?.sent).toHaveLength(1));
+    const proc = processes[0]!;
+    expect(proc.options.mode).toBe('plan');
+    proc.options.onTurn();
+    const command = { id: 'p1', kind: 'command' as const, tool: 'Bash', subject: 'npm test', detail: null, reason: null };
+    proc.options.onPermission(command);
+    expect(claude.view().permissions).toEqual([command]);
+    await claude.answerPermission('p1', true);
+    expect(proc.answers).toEqual([['p1', true, undefined]]);
+    expect(claude.view().permissions).toEqual([]);
+
+    // Approving the plan to edit automatically: while reviewing (as here) Claude can't edit, so it goes on asking. The
+    // conversation keeps the choice for when you contribute.
+    proc.options.onPermission({ id: 'p2', kind: 'plan', tool: 'ExitPlanMode', subject: 'Plan', detail: '1. Fix it', reason: null });
+    await claude.answerPermission('p2', true, 'acceptEdits');
+    expect(proc.answers.at(-1)).toEqual(['p2', true, 'manual']);
+    expect(pointer().mode).toBe('acceptEdits');
+
+    await claude.chooseMode('auto');
+    expect(proc.modes).toEqual(['auto']);
+    expect(claude.view().mode).toBe('auto');
+    // A question Claude Code drops (the turn was stopped) goes away.
+    proc.options.onPermission({ ...command, id: 'p3' });
+    proc.options.onPermissionGone('p3');
+    expect(claude.view().permissions).toEqual([]);
+    // Closing the pull request denies what's still asked, so the turn can end.
+    proc.options.onPermission({ ...command, id: 'p4' });
+    claude.dispose();
+    expect(proc.answers.at(-1)).toEqual(['p4', false, undefined]);
+    expect(proc.calls).toContain('close');
   });
 
   it('lets go of the session for Claude Desktop or Claude Code when idle, not while answering', async () => {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { asks as allAsks, CLAUDE_APPS, columns, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, requestLabel, type Ask } from '../../../shared/agents';
+import { asks as allAsks, CLAUDE_APPS, CLAUDE_MODES, columns, effectiveMode, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, requestLabel, type Ask } from '../../../shared/agents';
 import type { ContextMenuItem } from '../../../shared/ipc';
-import type { AgentRequest, ClaudeBackgroundTask, ClaudeModel, ClaudeView, Exchange, LineTarget, PendingRequest, PrSnapshot, TextSelection, ThreadView } from '../../../shared/model';
+import type { AgentRequest, ClaudeBackgroundTask, ClaudeMode, ClaudeModel, ClaudePermissionAsk, ClaudeView, Exchange, LineTarget, PendingRequest, PrSnapshot, TextSelection, ThreadView } from '../../../shared/model';
 import { markdownPreview } from '../../../shared/markdownPreview';
 import { api, errorText } from '../../api';
 import { Badge, Button, cx, ErrorBox, Icon, MarkdownText, Spinner } from '../../components/ui';
@@ -85,7 +85,7 @@ interface Choice {
  * A question with its choices, as Claude Desktop asks one: a card with the question, and a numbered row per choice.
  * While `keys` is on, 1, 2… choose too (not while you type in a text field).
  */
-function ChoiceCard({ question, choices, note, keys }: { question: string; choices: Choice[]; note?: string; keys: boolean }) {
+function ChoiceCard({ question, choices, note, keys, onDismiss, children }: { question: string; choices: Choice[]; note?: string; keys: boolean; onDismiss?: () => void; children?: ReactNode }) {
   const latest = useRef(choices);
   latest.current = choices;
   useEffect(() => {
@@ -103,7 +103,15 @@ function ChoiceCard({ question, choices, note, keys }: { question: string; choic
   }, [keys]);
   return (
     <div role="group" aria-label={question} className="flex flex-col rounded-[12px] border border-line-2 bg-raised overflow-hidden font-sans">
-      <span className="px-3.5 pt-3 pb-2.5 text-[13px] font-semibold text-strong">{question}</span>
+      <div className="flex items-start gap-2 px-3.5 pt-3 pb-2.5">
+        <span className="flex-1 min-w-0 text-[13px] font-semibold text-strong">{question}</span>
+        {onDismiss && (
+          <button type="button" aria-label="Dismiss" title="Put these choices away" onClick={onDismiss} className="grid place-items-center w-5 h-5 -mr-1 flex-none rounded-md text-muted hover:text-fg hover:bg-raised-2 cursor-pointer">
+            <Icon name="close" size={11} />
+          </button>
+        )}
+      </div>
+      {children}
       {choices.map((c, i) => (
         <button
           key={c.label}
@@ -133,7 +141,7 @@ function ChoiceCard({ question, choices, note, keys }: { question: string; choic
 
 /**
  * The choices Claude offered after its latest answer (offer_choices): one sends its prompt back as your next question
- * (about the same lines, for a line question), one without a prompt ("No") just puts them away.
+ * (about the same lines, for a line question); × (or a choice without a prompt, like an older "No") puts them away.
  */
 function OfferChoices({ snapshot, exchange, keys }: { snapshot: PrSnapshot; exchange: Exchange; keys: boolean }) {
   const key = snapshot.key;
@@ -147,7 +155,87 @@ function OfferChoices({ snapshot, exchange, keys }: { snapshot: PrSnapshot; exch
       question={offer.question}
       keys={keys}
       choices={offer.choices.map((c) => ({ label: c.label, detail: c.prompt ? `Sends “${c.prompt}”` : undefined, choose: () => choose(c.prompt) }))}
+      onDismiss={() => void api.dismissClaudeOffer(key, exchange.id)}
     />
+  );
+}
+
+/**
+ * What Claude asks to do, answered here (Claude Code's permission prompt): a command with what it's for, a file to
+ * change, its plan, or another tool, and why auto mode asks when it says. A plan is approved with the mode to go on in.
+ */
+function PermissionCard({ prKey, ask, editing, keys, onError }: { prKey: string; ask: ClaudePermissionAsk; editing: boolean; keys: boolean; onError(message: string): void }) {
+  const answer = (allow: boolean, then?: ClaudeMode) => void api.answerClaudePermission(prKey, ask.id, allow, then).catch((err: unknown) => onError(errorText(err)));
+  const name = ask.subject.split('/').at(-1) ?? ask.subject;
+  const question = ask.kind === 'command' ? 'Claude wants to run a command' : ask.kind === 'edit' ? `Claude wants to change ${name}` : ask.kind === 'plan' ? 'Claude’s plan is ready' : `Claude wants to use ${ask.subject}`;
+  const choices: Choice[] =
+    ask.kind === 'plan'
+      ? [
+          ...(editing
+            ? [
+                { label: 'Approve and edit automatically', detail: 'Claude carries out the plan, changing files without asking', choose: () => answer(true, 'acceptEdits') },
+                { label: 'Approve, ask before each change', detail: 'Claude carries out the plan, asking before each edit and command', choose: () => answer(true, 'manual') },
+              ]
+            : [{ label: 'Approve', detail: 'Claude goes ahead, asking before commands (it doesn’t change files while you review)', choose: () => answer(true, 'manual') }]),
+          { label: 'Keep planning', detail: 'Claude stays in Plan mode: say below what to change', choose: () => answer(false) },
+        ]
+      : [
+          { label: 'Allow', detail: 'This once', choose: () => answer(true) },
+          { label: 'Deny', detail: 'Claude hears that you declined', choose: () => answer(false) },
+        ];
+  const code = ask.kind === 'command' ? ask.subject : ask.kind === 'tool' ? ask.detail : null;
+  return (
+    <ChoiceCard question={question} choices={choices} keys={keys}>
+      <div className="flex flex-col gap-1.5 px-3.5 pb-3">
+        {ask.kind === 'command' && ask.detail && <span className="text-[12px] text-muted">{ask.detail}</span>}
+        {code && <pre className="max-h-40 overflow-auto px-2.5 py-2 rounded-md bg-inset border border-line font-mono text-[12px] text-fg whitespace-pre-wrap break-all">{code}</pre>}
+        {ask.kind === 'edit' && <span className="font-mono text-[12px] text-fg break-all">{ask.subject}</span>}
+        {ask.kind === 'plan' && ask.detail && (
+          <div className="max-h-72 overflow-y-auto px-3 py-2 rounded-md bg-inset border border-line">
+            <MarkdownText text={ask.detail} className="text-comment text-fg break-words" />
+          </div>
+        )}
+        {ask.reason && <span className="text-[11.5px] text-warn">{ask.reason}</span>}
+      </div>
+    </ChoiceCard>
+  );
+}
+
+/**
+ * The conversation's mode (Manual, Edit automatically, Plan, Auto), as Claude Desktop and VS Code show it: chosen here
+ * for this pull request's conversation and applying at once, else Settings › Claude's. While you review Claude never
+ * edits, so Edit automatically waits for contributing.
+ */
+function ModeButton({ prKey, view, editing, onError }: { prKey: string; view: ClaudeView | undefined; editing: boolean; onError(message: string): void }) {
+  const fallback = useClaudeSettings((s) => s.mode);
+  const own = view?.mode ?? null;
+  const running = effectiveMode(own ?? fallback, editing);
+  const info = CLAUDE_MODES.find((m) => m.mode === running)!;
+  const choose = async () => {
+    const items: ContextMenuItem[] = [
+      ...CLAUDE_MODES.map((m) => ({
+        id: `mode:${m.mode}`,
+        label: m.mode === 'acceptEdits' && !editing ? `${m.label} (While Contributing)` : m.label,
+        enabled: editing || m.mode !== 'acceptEdits',
+        checked: m.mode === running,
+      })),
+      ...(own ? ['separator' as const, { id: 'mode:default', label: `Use the Default (${CLAUDE_MODES.find((m) => m.mode === fallback)?.label ?? fallback})` }] : []),
+    ];
+    const choice = await api.contextMenu(items);
+    if (!choice?.startsWith('mode:')) return;
+    await api.chooseClaudeMode(prKey, choice === 'mode:default' ? null : (choice.slice(5) as ClaudeMode)).catch((err: unknown) => onError(errorText(err)));
+  };
+  return (
+    <button
+      type="button"
+      aria-haspopup="menu"
+      aria-label="Mode"
+      title={`${info.description}${own ? '' : ' (the default from Settings › Claude)'}. ⇧⇥ switches.`}
+      onClick={() => void choose()}
+      className="h-6 px-2 rounded-md text-[12px] text-muted hover:bg-raised cursor-pointer whitespace-nowrap"
+    >
+      {info.label}
+    </button>
   );
 }
 
@@ -496,6 +584,7 @@ function ModelBar({ prKey, view, onError }: { prKey: string; view: ClaudeView | 
           <Octicon name={editing ? 'git-branch' : 'eye'} size={13} />
         </span>
       )}
+      <ModeButton prKey={prKey} view={view} editing={editing} onError={onError} />
       <button
         type="button"
         aria-haspopup="menu"
@@ -560,7 +649,7 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
   useLayoutEffect(() => {
     const el = list.current;
     if (el && shown) el.scrollTop = el.scrollHeight;
-  }, [shown, view?.exchanges.length, view?.pending.length, last?.reply, last?.activity.length]);
+  }, [shown, view?.exchanges.length, view?.pending.length, view?.permissions.length, last?.reply, last?.activity.length]);
   // "Ask Claude" on a thread, or in a file's menu: it shows over the box, which takes the focus. Without one, the box
   // asks about what you're looking at in the diff: the lines you selected, or the thread you're in. Either way × asks
   // about nothing.
@@ -614,15 +703,29 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
     action().catch((err: unknown) => setError(errorText(err)));
   };
   const askList = view ? allAsks(view) : [];
+  // ⇧⇥ in the box goes to the next mode (not Edit automatically while you review, where Claude doesn't edit).
+  const settingsMode = useClaudeSettings((s) => s.mode);
+  const editing = snapshot.worktree.checkout === 'editing' && snapshot.worktree.branch !== null;
+  const cycleMode = () => {
+    const modes = CLAUDE_MODES.map((m) => m.mode).filter((m) => editing || m !== 'acceptEdits');
+    const next = modes[(modes.indexOf(effectiveMode(view?.mode ?? settingsMode, editing)) + 1) % modes.length]!;
+    void api.chooseClaudeMode(key, next).catch((err: unknown) => setError(errorText(err)));
+  };
   const status = view ? statusLine(view) : null;
 
   return (
     <>
       <div ref={list} className="flex-1 min-h-0 overflow-y-auto px-3 py-4 flex flex-col gap-8">
         {askList.length === 0 && (
-          <div className="text-[12.5px] text-muted leading-relaxed">
-            This pull request gets one Claude Code session: questions on a line (“Ask Claude” in a comment) and what you type below go into it, and it opens in Claude Desktop or Claude Code too
-            (the button at the top of this panel). What you ask there shows here as well. Comments Claude writes go into your review on their lines, as drafts you can edit or delete before you submit.
+          <div className="flex flex-col items-start gap-3 text-[12.5px] text-muted leading-relaxed">
+            <span>
+              This pull request gets one Claude Code session: questions on a line (“Ask Claude” in a comment) and what you type below go into it, and it opens in Claude Desktop or Claude Code too
+              (the button at the top of this panel). What you ask there shows here as well. Comments Claude writes go into your review on their lines, as drafts you can edit or delete before you submit.
+            </span>
+            <Button size="sm" onClick={() => updateUi(key, { showClaudeSessions: true })}>
+              <Octicon name="history" size={13} />
+              Continue a Claude Code session…
+            </Button>
           </div>
         )}
         {view &&
@@ -632,6 +735,14 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
             if (exchange) return <ExchangeView key={a.id} snapshot={snapshot} view={view} exchange={exchange} ask={a} highlighted={highlighted === a.id} shown={shown} />;
             return pending ? <PendingView key={a.id} snapshot={snapshot} pending={pending} ask={a} highlighted={highlighted === a.id} /> : null;
           })}
+        {/* flex-none: a card clips what overflows it, so in this column it would shrink and cut off its own buttons. */}
+        {view && view.permissions.length > 0 && (
+          <div className="flex-none flex flex-col gap-3">
+            {view.permissions.map((p) => (
+              <PermissionCard key={p.id} prKey={key} ask={p} editing={editing} keys={shown} onError={setError} />
+            ))}
+          </div>
+        )}
       </div>
       {(error ?? view?.error) && (
         <div className="px-3 pb-2">
@@ -650,6 +761,11 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
             onChange={(e) => setText(e.target.value)}
             // Enter sends and Shift+Enter starts a new line, as in Claude Desktop (not while an input method is composing).
             onKeyDown={(e) => {
+              if (e.key === 'Tab' && e.shiftKey) {
+                e.preventDefault();
+                cycleMode();
+                return;
+              }
               if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
               e.preventDefault();
               void send();

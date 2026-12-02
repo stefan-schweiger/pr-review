@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { EFFORT_NAMES, modelChoices } from '../../../shared/agents';
-import type { ClaudeEffort, ClaudeModels, ClaudeSettings, McpStatus } from '../../../shared/model';
+import { CLAUDE_MODES, EFFORT_NAMES, modelChoices } from '../../../shared/agents';
+import type { ClaudeEffort, ClaudeMode, ClaudeModels, ClaudeSettings, McpStatus } from '../../../shared/model';
 import { api, errorText } from '../../api';
 import { Badge, Button, ErrorBox, Select, Spinner } from '../../components/ui';
 import { loadClaudeModels, setClaudeSettings } from '../../state/claude';
@@ -199,6 +199,21 @@ export function AgentsSettings() {
           </span>
         )}
         {claude.enabled && <ModelAndEffort claude={claude} onChange={(patch) => change(patch, 0)} />}
+        {claude.enabled && (
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-semibold text-strong">Mode</span>
+            <Select value={claude.mode} onChange={(e) => change({ mode: e.target.value as ClaudeMode }, 0)} className="w-[300px]">
+              {CLAUDE_MODES.map((m) => (
+                <option key={m.mode} value={m.mode}>
+                  {m.label}
+                </option>
+              ))}
+            </Select>
+            <span className="text-[11.5px] text-muted">
+              {CLAUDE_MODES.find((m) => m.mode === claude.mode)?.description}. The default for a new conversation: each pull request’s conversation can choose its own, under the box you type in (⇧⇥ switches). While you review, Claude never changes files, whatever the mode. What Claude asks shows in the conversation, with Allow and Deny.
+            </span>
+          </label>
+        )}
       </div>
       <McpServerBox
         port={port}

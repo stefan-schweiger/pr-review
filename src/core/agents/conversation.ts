@@ -17,7 +17,7 @@ export interface SessionLine {
   timestamp?: string;
 }
 
-type Block = { type?: string; text?: unknown; content?: unknown; name?: unknown; input?: unknown };
+type Block = { type?: string; text?: unknown; content?: unknown; name?: unknown; input?: unknown; id?: unknown; tool_use_id?: unknown; is_error?: unknown };
 
 /**
  * Text Claude Code puts in a prompt that isn't a question: a command or its output (`<command-name>`, `<bash-input>`…),
@@ -65,19 +65,29 @@ function addedDrafts(message: unknown): string[] {
   return ids;
 }
 
-/** The choices Claude offered with the offer_choices tool in an assistant message, when it did (and they're well formed). */
-function offered(message: unknown): ClaudeOffer | null {
+/**
+ * The choices Claude offered with the offer_choices tool in an assistant message, when it did (and they're well
+ * formed), with the call's id: the tool may turn them down.
+ */
+function offered(message: unknown): { id: string; offer: ClaudeOffer } | null {
   const content = (message as { content?: unknown } | null)?.content;
   if (!Array.isArray(content)) return null;
-  let offer: ClaudeOffer | null = null;
+  let found: { id: string; offer: ClaudeOffer } | null = null;
   for (const block of content as Block[]) {
     if (block.type !== 'tool_use' || block.name !== 'mcp__pr-review__offer_choices') continue;
     const input = block.input as { question?: unknown; choices?: unknown } | null;
     const choices = Array.isArray(input?.choices) ? (input.choices as { label?: unknown; prompt?: unknown }[]) : [];
     const valid = choices.flatMap((c) => (typeof c.label === 'string' && c.label.trim() ? [{ label: c.label.trim(), prompt: typeof c.prompt === 'string' && c.prompt.trim() ? c.prompt.trim() : null }] : []));
-    if (typeof input?.question === 'string' && valid.length > 0) offer = { question: input.question.trim(), choices: valid.slice(0, 4) };
+    if (typeof input?.question === 'string' && valid.length > 0) found = { id: typeof block.id === 'string' ? block.id : '', offer: { question: input.question.trim(), choices: valid.slice(0, 4) } };
   }
-  return offer;
+  return found;
+}
+
+/** The tool calls a user message reports as failed (their ids). */
+function failedCalls(message: unknown): string[] {
+  const content = (message as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return [];
+  return (content as Block[]).flatMap((b) => (b.type === 'tool_result' && b.is_error === true && typeof b.tool_use_id === 'string' ? [b.tool_use_id] : []));
 }
 
 /**
@@ -104,7 +114,8 @@ export function contextTokens(lines: readonly SessionLine[]): number | null {
 export function buildConversation(lines: readonly SessionLine[]): Exchange[] {
   const exchanges: Exchange[] = [];
   const states = new Map<Exchange, ClaudeStreamState>();
-  type Current = { exchange: Exchange; state: ClaudeStreamState };
+  /** `offerId`: the offer_choices call behind the exchange's offer, which the tool may still turn down. */
+  type Current = { exchange: Exchange; state: ClaudeStreamState; offerId?: string };
   let current: Current | null = null;
   for (const line of lines) {
     if (line.parent_tool_use_id) continue;
@@ -154,7 +165,16 @@ export function buildConversation(lines: readonly SessionLine[]): Exchange[] {
     exchange.reply = current.state.reply;
     exchange.activity = current.state.activity;
     if (line.type === 'user') for (const id of addedDrafts(line.message)) if (!exchange.draftIds.includes(id)) exchange.draftIds.push(id);
-    if (line.type === 'assistant') exchange.offer = offered(line.message) ?? exchange.offer;
+    // An offer the tool turned down (with a choice that does nothing, say) isn't one: Claude offers again, or not.
+    if (line.type === 'user' && current.offerId && failedCalls(line.message).includes(current.offerId)) {
+      exchange.offer = null;
+      current.offerId = undefined;
+    }
+    const offer = line.type === 'assistant' ? offered(line.message) : null;
+    if (offer) {
+      exchange.offer = offer.offer;
+      current.offerId = offer.id;
+    }
     if (line.type === 'assistant' && (line.message as { stop_reason?: unknown } | null)?.stop_reason === 'end_turn') exchange.done = true;
   }
   return exchanges;

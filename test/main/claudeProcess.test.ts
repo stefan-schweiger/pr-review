@@ -1,8 +1,9 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CLAUDE_DENIED, claudeArgs, promptLine, startClaude, type ClaudeProcessOptions } from '../../src/main/agents/claudeProcess';
+import type { ClaudePermissionAsk } from '../../src/shared/model';
 
 const dir = mkdtempSync(join(tmpdir(), 'prr-claude-process-'));
 /**
@@ -14,8 +15,23 @@ const dir = mkdtempSync(join(tmpdir(), 'prr-claude-process-'));
 const FAKE = `#!/usr/bin/env node
 const rl = require('node:readline').createInterface({ input: process.stdin });
 const out = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+let waiting = null;
 rl.on('line', (line) => {
-  const text = JSON.parse(line).message.content[0].text;
+  const msg = JSON.parse(line);
+  if (msg.type === 'control_response') return waiting && waiting(msg.response);
+  if (msg.type === 'control_request') return;
+  const text = msg.message.content[0].text;
+  if (text.includes('permission')) {
+    out({ type: 'system', subtype: 'init', session_id: 's1' });
+    out({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test', description: 'Run the tests' }, decision_reason: '\\u001b[33mRuns a script\\u001b[0m', tool_use_id: 'tu1' } });
+    waiting = (response) => {
+      waiting = null;
+      const r = response.response;
+      const ok = response.request_id === 'p1' && r.behavior === 'allow' && r.updatedInput.command === 'npm test';
+      out(ok ? { type: 'result', subtype: 'success', result: 'ran' } : { type: 'result', subtype: 'error_during_execution', is_error: true, result: r.behavior + ': ' + r.message });
+    };
+    return;
+  }
   if (text.includes('crash')) { process.stderr.write('No conversation found with session ID: s1'); process.exit(1); }
   out({ type: 'system', subtype: 'init', session_id: 's1' });
   if (text.includes('background')) {
@@ -45,32 +61,34 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const base = { sessionId: 's1', title: 'PR #7 · Title', model: '', effort: '', systemPrompt: 'Work with PR Review.', mcp: { url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer t' } } };
+const base = { sessionId: 's1', title: 'PR #7 · Title', model: '', effort: '', mode: 'manual' as const, systemPrompt: 'Work with PR Review.', mcp: { url: 'http://127.0.0.1:1/mcp', headers: { Authorization: 'Bearer t' } } };
 
 describe('claudeArgs', () => {
-  it('lets Claude change files, commit and push only while you contribute on the branch, never force-push, and never post reviews', () => {
+  it('lets Claude change files, commit and push only while you contribute, never force-push or post reviews; the mode decides the rest, asking through the app', () => {
     const tools = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!.split(',');
     const reading = claudeArgs({ ...base, isNew: false });
     expect(tools(reading, '--allowedTools')).not.toContain('Edit');
-    expect(tools(reading, '--allowedTools')).not.toContain('Bash(git commit:*)');
-    expect(tools(reading, '--disallowedTools')).toEqual(expect.arrayContaining(['Edit', 'Write', 'Bash(gh api:*)']));
-    const editing = claudeArgs({ ...base, isNew: false, editing: true });
-    expect(tools(editing, '--allowedTools')).toEqual(expect.arrayContaining(['Edit', 'Write', 'Read', 'Bash(git commit:*)', 'Bash(git push:*)']));
-    expect(tools(editing, '--disallowedTools')).toEqual(expect.arrayContaining(['Bash(git push --force:*)', 'Bash(git push -f:*)']));
+    expect(tools(reading, '--disallowedTools')).toEqual(expect.arrayContaining(['Edit', 'Write', 'Bash(git commit:*)', 'Bash(git push:*)', 'Bash(gh api:*)']));
+    expect(reading).toEqual(expect.arrayContaining(['--permission-mode', 'manual', '--permission-prompt-tool', 'stdio']));
+    const editing = claudeArgs({ ...base, isNew: false, editing: true, mode: 'auto' });
+    // Edits and commits aren't granted up front any more: the mode decides, and asks you where it would.
+    expect(tools(editing, '--allowedTools')).not.toContain('Edit');
     expect(tools(editing, '--disallowedTools')).not.toContain('Edit');
-    expect(tools(editing, '--disallowedTools')).toEqual(expect.arrayContaining(['Bash(gh api:*)', 'Bash(gh pr review:*)', 'AskUserQuestion']));
+    expect(tools(editing, '--disallowedTools')).not.toContain('Bash(git commit:*)');
+    expect(tools(editing, '--disallowedTools')).toEqual(expect.arrayContaining(['Bash(git push --force:*)', 'Bash(git push -f:*)', 'Bash(gh api:*)', 'Bash(gh pr review:*)', 'AskUserQuestion']));
+    expect(editing).toEqual(expect.arrayContaining(['--permission-mode', 'auto']));
   });
 
   it('starts a new session named after the PR, or resumes one, taking prompts as stream-json on stdin', () => {
     const fresh = claudeArgs({ ...base, isNew: true });
     expect(fresh.slice(0, 6)).toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']);
-    expect(fresh).toEqual(expect.arrayContaining(['--session-id', 's1', '--name', 'PR #7 · Title', '--permission-mode', 'dontAsk']));
+    expect(fresh).toEqual(expect.arrayContaining(['--session-id', 's1', '--name', 'PR #7 · Title', '--permission-mode', 'manual']));
     expect(fresh).not.toContain('--model');
     expect(fresh).not.toContain('--effort');
     const resumed = claudeArgs({ ...base, isNew: false, model: 'opus', effort: 'high' });
     expect(resumed).toEqual(expect.arrayContaining(['--resume', 's1', '--model', 'opus', '--effort', 'high']));
     expect(resumed).not.toContain('--name');
-    expect(resumed[resumed.indexOf('--disallowedTools') + 1]).toBe(CLAUDE_DENIED.join(','));
+    expect(resumed[resumed.indexOf('--disallowedTools') + 1]!.split(',')).toEqual(expect.arrayContaining(CLAUDE_DENIED));
   });
 
   it('gives the rules once, as an addition to Claude Code’s system prompt, not in each prompt', () => {
@@ -84,8 +102,34 @@ describe('claudeArgs', () => {
 });
 
 describe('startClaude', () => {
-  const start = (events: string[]) =>
-    startClaude({ ...base, isNew: false, cwd: dir, env: {}, onTurn: () => events.push('turn'), onResult: (error) => events.push(error ? `error: ${error}` : 'answered'), onBackground: (tasks) => events.push(`background: ${tasks.map((t) => `${t.kind} ${t.description}`).join(', ')}`) } satisfies ClaudeProcessOptions);
+  const start = (events: string[], asks: ClaudePermissionAsk[] = []) =>
+    startClaude({
+      ...base,
+      isNew: false,
+      cwd: dir,
+      env: {},
+      onTurn: () => events.push('turn'),
+      onResult: (error) => events.push(error ? `error: ${error}` : 'answered'),
+      onBackground: (tasks) => events.push(`background: ${tasks.map((t) => `${t.kind} ${t.description}`).join(', ')}`),
+      onPermission: (ask) => void asks.push(ask),
+      onPermissionGone: (id) => events.push(`gone: ${id}`),
+    } satisfies ClaudeProcessOptions);
+
+  it('passes on what Claude asks, and sends your answer back: Allow with the tool’s input, Deny with why', async () => {
+    for (const allow of [true, false]) {
+      const events: string[] = [];
+      const asks: ClaudePermissionAsk[] = [];
+      const claude = start(events, asks);
+      claude.send('needs permission');
+      await vi.waitFor(() => expect(asks).toHaveLength(1));
+      expect(asks[0]).toEqual({ id: 'p1', kind: 'command', tool: 'Bash', subject: 'npm test', detail: 'Run the tests', reason: 'Runs a script' });
+      claude.answer('p1', allow);
+      await vi.waitFor(() => expect(events.at(-1)).toMatch(/answered|error/));
+      claude.close();
+      await claude.ended;
+      expect(events.at(-1)).toBe(allow ? 'answered' : 'error: deny: The user declined this in PR Review.');
+    }
+  });
 
   it('takes prompts one after another in one process, and exits when there are no more', async () => {
     const events: string[] = [];

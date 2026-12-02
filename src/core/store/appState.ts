@@ -26,7 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   terminalApp: '',
   mcpPort: 47823,
   // Claude is optional: Settings › Claude turns it on.
-  claude: { enabled: false, model: '', effort: '' },
+  claude: { enabled: false, model: '', effort: '', mode: 'manual' },
 };
 
 export interface ManualPlacement {

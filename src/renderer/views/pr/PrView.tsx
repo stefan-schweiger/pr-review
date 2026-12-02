@@ -13,6 +13,7 @@ import { RunsDialog, RunsIndicator } from './ActionRuns';
 import { showActionsMenu } from '../../state/quickActions';
 import { FilesView } from './FilesView';
 import { CheckoutBar, CheckoutSwitch, CommitDialog, SwitchDialog } from './Checkout';
+import { ClaudeSessionsDialog } from './ClaudeSessions';
 import { useClaudeSettings } from '../../state/claude';
 import { loadClaudeView } from '../../state/sessions';
 
@@ -247,6 +248,7 @@ export function PrView({ prKey, active }: { prKey: string; active: boolean }) {
       {snapshot && ui.showVersions && <VersionsDialog snapshot={snapshot} />}
       {snapshot && ui.showCommit && <CommitDialog snapshot={snapshot} />}
       {snapshot && ui.confirmCheckout && <SwitchDialog snapshot={snapshot} to={ui.confirmCheckout} />}
+      {snapshot && ui.showClaudeSessions && <ClaudeSessionsDialog snapshot={snapshot} />}
       {snapshot && ui.showMerge && <MergeDialog snapshot={snapshot} />}
       {ui.showRuns && <RunsDialog prKey={prKey} />}
     </div>

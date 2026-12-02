@@ -74,6 +74,21 @@
 @theme {
   --font-sans: 'Inter Variable', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, monospace;
+
+  /* The Claude icon's sparkle while Claude works: it turns and pulses (a quarter turn looks the same, so it loops). */
+  --animate-twinkle: twinkle 1.4s ease-in-out infinite;
+  /* The same with Reduce motion: it only fades. */
+  --animate-twinkle-fade: twinkle-fade 1.8s ease-in-out infinite;
+
+  @keyframes twinkle {
+    0% { transform: scale(0.7) rotate(0deg); }
+    50% { transform: scale(1.18) rotate(45deg); }
+    100% { transform: scale(0.7) rotate(90deg); }
+  }
+  @keyframes twinkle-fade {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
 }
 
 /* Review comments, replies and the comment editor; the size comes from Settings (--comment-font-size). */

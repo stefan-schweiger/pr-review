@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import type { ClaudeEffort, ClaudeModelChoice } from '../../shared/model';
+import type { ClaudeEffort, ClaudeMode, ClaudeModelChoice } from '../../shared/model';
 import { gitDir } from '../git/worktrees';
 import { safeName } from './appState';
 import { readJson, writeJson } from './jsonStore';
@@ -16,9 +16,12 @@ export interface ClaudePointer {
   dismissedOffers: string[];
   /** The model and effort chosen in this conversation; null uses Settings › Claude's. */
   modelChoice: ClaudeModelChoice | null;
+  /** The mode chosen in this conversation; null uses Settings › Claude's. */
+  mode: ClaudeMode | null;
 }
 
-const EMPTY: ClaudePointer = { sessionId: null, hiddenMarkers: [], dismissedOffers: [], modelChoice: null };
+const EMPTY: ClaudePointer = { sessionId: null, hiddenMarkers: [], dismissedOffers: [], modelChoice: null, mode: null };
+const MODES: readonly string[] = ['manual', 'acceptEdits', 'plan', 'auto'];
 const EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 /** A saved model choice, when it's well formed. */
@@ -44,6 +47,7 @@ export async function readClaudePointer(file: string): Promise<ClaudePointer> {
     hiddenMarkers: strings(stored.hiddenMarkers),
     dismissedOffers: strings(stored.dismissedOffers),
     modelChoice: modelChoice(stored.modelChoice),
+    mode: typeof stored.mode === 'string' && MODES.includes(stored.mode) ? stored.mode : EMPTY.mode,
   };
 }
 

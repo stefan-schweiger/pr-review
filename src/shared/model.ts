@@ -633,6 +633,27 @@ export interface Settings {
 }
 
 /** Settings › Claude. */
+/**
+ * How freely Claude acts, Claude Code's permission modes as VS Code's Claude offers them: it asks before each edit and
+ * command (manual), edits without asking (acceptEdits), plans first (plan), or does what passes a safety check and asks
+ * about the rest (auto). While you review it never edits files, whatever the mode.
+ */
+export type ClaudeMode = 'manual' | 'acceptEdits' | 'plan' | 'auto';
+
+/** Something Claude asks to do, waiting for your Allow or Deny in the conversation (Claude Code's permission prompt). */
+export interface ClaudePermissionAsk {
+  id: string;
+  /** Run a command, change a file, go ahead with its plan, or use another tool. */
+  kind: 'command' | 'edit' | 'plan' | 'tool';
+  tool: string;
+  /** The command, the file (relative to the checkout), or the tool's name. */
+  subject: string;
+  /** More of it: what a command is for, the plan (Markdown), or what the tool would do. */
+  detail: string | null;
+  /** Why Claude Code asks (auto mode's safety check), when it says. */
+  reason: string | null;
+}
+
 export interface ClaudeSettings {
   /** Ask Claude about pull requests in the app: each pull request gets one Claude Code session. */
   enabled: boolean;
@@ -640,6 +661,8 @@ export interface ClaudeSettings {
   model: string;
   /** How hard Claude thinks for the app's requests; empty uses the model's default. */
   effort: ClaudeEffort | '';
+  /** How freely Claude acts in a new conversation (each conversation can choose its own). */
+  mode: ClaudeMode;
 }
 
 /** A model and effort to run Claude with (empty: Claude Code's default model, the model's default effort). */
@@ -702,6 +725,17 @@ export interface AgentRequest {
   file?: { path: string };
   /** `lines` only: the text selected on the line, when it was part of one (a word, a name), and its columns (from 1). */
   selection?: TextSelection;
+}
+
+/** A Claude Code session a pull request's conversation could go on in (Continue a Claude Code session…). */
+export interface ClaudeSessionSummary {
+  id: string;
+  /** Its name in Claude Code: the title it was given, else its summary or first prompt. */
+  title: string;
+  changedAt: number;
+  branch: string | null;
+  /** The folder it ran in. */
+  folder: string | null;
 }
 
 /** One question in the pull request's Claude session and Claude's answer, as read from the session. */
@@ -771,6 +805,10 @@ export interface ClaudeView {
   dismissedOffers: string[];
   /** The model and effort chosen in this conversation, or null for Settings › Claude's default. */
   modelChoice: ClaudeModelChoice | null;
+  /** The mode chosen in this conversation, or null for Settings › Claude's default. */
+  mode: ClaudeMode | null;
+  /** What Claude asks to do and waits for your answer about. */
+  permissions: ClaudePermissionAsk[];
   /** How full the session's context is: tokens in it, of the model's window. Null before Claude has answered. */
   context: { tokens: number; window: number } | null;
   /** Why the last attempt to reach Claude failed, until the next one. */

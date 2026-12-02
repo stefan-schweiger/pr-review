@@ -5,7 +5,7 @@ import { setSessionError } from './sessions';
 import { showSidePanel } from './ui';
 
 /** Settings › Claude, kept here for the comment editor, the Claude icon and the side panel. */
-export const useClaudeSettings = create<ClaudeSettings>(() => ({ enabled: false, model: '', effort: '' }));
+export const useClaudeSettings = create<ClaudeSettings>(() => ({ enabled: false, model: '', effort: '', mode: 'manual' }));
 
 export async function loadClaudeSettings(): Promise<void> {
   useClaudeSettings.setState((await api.getSettings()).claude);

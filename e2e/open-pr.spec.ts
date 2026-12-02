@@ -169,14 +169,30 @@ const out = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
 const headers = { ...server.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
 const call = (id, method, params) => fetch(server.url, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id, method, params }) }).then((r) => r.text());
 const toolText = (sse) => JSON.parse(sse.split('\\n').find((l) => l.startsWith('data: ')).slice(6)).result.content[0].text;
+// What the app answers to a question asked (a permission request), by its id.
+const answers = new Map();
 async function answer(prompt) {
   out({ type: 'system', subtype: 'init', session_id: sid });
   record('user', { role: 'user', content: prompt });
-  // Asked whether the list is complete, it answers and offers a comment as buttons (offer_choices).
+  // Asked to run the checks, it asks first (as in Manual mode), and goes by the answer.
+  if (/Run the checks/.test(prompt)) {
+    const reply = await new Promise((resolve) => {
+      answers.set('perm-1', (r) => resolve(r.behavior === 'allow' && r.updatedInput.command === 'npm test' ? 'The checks pass.' : 'I didn’t run them.'));
+      out({ type: 'control_request', request_id: 'perm-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test', description: 'Run the tests' }, tool_use_id: 'tu-checks' } });
+    });
+    record('assistant', { role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn' });
+    out({ type: 'result', subtype: 'success', is_error: false, result: reply, session_id: sid });
+    return;
+  }
+  // Asked whether the list is complete, it answers and offers a comment as buttons (offer_choices): first with a "No",
+  // which the tool turns down, then as an action alone.
   if (/Is the list complete\\?/.test(prompt)) {
-    const offer = { question: 'Leave a comment about it?', choices: [{ label: 'Yes, leave a comment', prompt: 'Yes, write that comment.' }, { label: 'No', prompt: null }] };
-    record('assistant', { role: 'assistant', content: [{ type: 'text', text: 'No: two processors are missing.' }, { type: 'tool_use', id: 't2', name: 'mcp__pr-review__offer_choices', input: offer }], stop_reason: 'tool_use' });
-    record('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'Shown as buttons.' }] }] });
+    const first = { question: 'Leave a comment about it?', choices: [{ label: 'Yes, leave a comment', prompt: 'Yes, write that comment.' }, { label: 'No', prompt: null }] };
+    record('assistant', { role: 'assistant', content: [{ type: 'text', text: 'No: two processors are missing.' }, { type: 'tool_use', id: 't2', name: 'mcp__pr-review__offer_choices', input: first }], stop_reason: 'tool_use' });
+    record('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2', is_error: true, content: [{ type: 'text', text: 'Not shown. Leave out "No".' }] }] });
+    const offer = { question: 'Add this to your review?', choices: [{ label: 'Add as a review comment', prompt: 'Yes, write that comment.' }] };
+    record('assistant', { role: 'assistant', content: [{ type: 'tool_use', id: 't2b', name: 'mcp__pr-review__offer_choices', input: offer }], stop_reason: 'tool_use' });
+    record('user', { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't2b', content: [{ type: 'text', text: 'Shown as buttons.' }] }] });
     record('assistant', { role: 'assistant', content: [{ type: 'text', text: '' }], stop_reason: 'end_turn' });
     out({ type: 'result', subtype: 'success', is_error: false, result: 'offered', session_id: sid });
     return;
@@ -218,7 +234,11 @@ async function answer(prompt) {
 let queue = Promise.resolve();
 createInterface({ input: process.stdin })
   .on('line', (line) => {
-    queue = queue.then(() => answer(JSON.parse(line).message.content[0].text));
+    const msg = JSON.parse(line);
+    // Answers and mode changes come at once, not queued behind the prompt that waits for them.
+    if (msg.type === 'control_response') return answers.get(msg.response.request_id)?.(msg.response.response);
+    if (msg.type === 'control_request') return;
+    queue = queue.then(() => answer(msg.message.content[0].text));
   })
   .on('close', () => queue.then(() => process.exit(0)));
 `;
@@ -391,6 +411,9 @@ test('asking Claude about a line: the line gets a marker, the answer is in the s
   await expect(marker.getByText('Asked Claude:')).toBeVisible({ timeout: 20_000 });
   await expect(marker.getByText('Answered', { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(win.getByText('Draft · from Claude', { exact: true })).toBeVisible();
+  // It answered while its conversation wasn't showing: its icon says so (its sparkle stays blue) until you open it.
+  const claudeIcon = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ });
+  await expect(claudeIcon).toHaveAccessibleName('Claude, has answered');
   // The answer isn't shown in the diff, only in the side panel, where Claude takes the comments' place.
   const answer = 'Yes, negative items would lower the total. I added a comment.';
   const panel = win.getByRole('region', { name: 'Claude' });
@@ -401,6 +424,7 @@ test('asking Claude about a line: the line gets a marker, the answer is in the s
   await expect(win.getByText(answer)).toBeHidden();
   await win.getByRole('button', { name: 'Show in conversation' }).click();
   await expect(panel.getByText(answer)).toBeVisible();
+  await expect(claudeIcon).toHaveAccessibleName('Claude');
   await expect(panel.getByText('1 comment added to your review:')).toBeVisible();
   await expect(comments).toHaveCount(0);
 
@@ -440,14 +464,18 @@ test('Claude offers a follow-up as buttons under its answer, and a choice sends 
   // The strip of icons on the right shows the comments or Claude in the panel beside it; the one showing hides it again.
   const bar = win.getByRole('navigation', { name: 'Side panels' });
   const side = win.getByRole('complementary', { name: 'Side panel' });
-  const claude = bar.getByRole('button', { name: 'Claude', exact: true });
+  const claude = bar.getByRole('button', { name: /^Claude\b/ });
   if ((await claude.getAttribute('aria-pressed')) !== 'true') await claude.click();
   await expect(claude).toHaveAttribute('aria-pressed', 'true');
   const panel = win.getByRole('region', { name: 'Claude' });
-  await expect(panel.getByText('Leave a comment about it?')).toBeVisible({ timeout: 20_000 });
-  await panel.getByRole('button', { name: 'Yes, leave a comment' }).click();
+  // Only the offer the tool took: the first, with a "No", was turned down.
+  await expect(panel.getByText('Add this to your review?')).toBeVisible({ timeout: 20_000 });
+  await expect(panel.getByText('Leave a comment about it?')).toHaveCount(0);
+  // The choices can always be put away, whatever Claude offered.
+  await expect(panel.getByRole('group', { name: 'Add this to your review?' }).getByRole('button', { name: 'Dismiss' })).toBeVisible();
+  await panel.getByRole('button', { name: 'Add as a review comment' }).click();
   // Answered by asking: the buttons go, and the choice's prompt is the next question, about the same lines.
-  await expect(panel.getByRole('button', { name: 'Yes, leave a comment' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Add as a review comment' })).toHaveCount(0);
   await expect
     .poll(async () => (await win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key))?.exchanges.at(-1), { timeout: 15_000 })
     .toMatchObject({ request: { kind: 'lines', prompt: 'Yes, write that comment.', target: { startLine: 3 } }, done: true });
@@ -485,7 +513,7 @@ test('Claude offers a follow-up as buttons under its answer, and a choice sends 
 test('an agent Claude starts in the background shows as running under its answer, and what Claude says once it’s done joins that answer', async () => {
   const key = 'github.com/acme/demo#1';
   await win.evaluate((k) => (globalThis as unknown as { api: Api }).api.askClaude(k, { kind: 'prompt', prompt: 'Find the callers in the background', target: null }), key);
-  const claude = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: 'Claude', exact: true });
+  const claude = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ });
   if ((await claude.getAttribute('aria-pressed')) !== 'true') await claude.click();
   const panel = win.getByRole('region', { name: 'Claude' });
   const running = panel.getByRole('list', { name: 'Running in the background' });
@@ -498,6 +526,47 @@ test('an agent Claude starts in the background shows as running under its answer
   // One answer: what Claude said once the agent was done is part of it, not a question of its own.
   const last = (await win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key))?.exchanges.at(-1);
   expect(last).toMatchObject({ request: { prompt: 'Find the callers in the background' }, reply: 'An agent is looking.\n\nThree places call it.', done: true });
+});
+
+test('Claude asks before running a command: Allow lets it go on; the mode is chosen under the box', async () => {
+  const key = 'github.com/acme/demo#1';
+  const view = () => win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key);
+  const claudeIcon = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ });
+  if ((await claudeIcon.getAttribute('aria-pressed')) !== 'true') await claudeIcon.click();
+  const panel = win.getByRole('region', { name: 'Claude' });
+  await win.evaluate((k) => (globalThis as unknown as { api: Api }).api.askClaude(k, { kind: 'prompt', prompt: 'Run the checks', target: null }), key);
+  const card = panel.getByRole('group', { name: 'Claude wants to run a command' });
+  await expect(card).toBeVisible({ timeout: 20_000 });
+  await expect(card).toContainText('npm test');
+  await expect(card).toContainText('Run the tests');
+  await expect(claudeIcon).toHaveAccessibleName('Claude, waiting for your answer');
+  await card.getByRole('button', { name: 'Allow' }).click();
+  await expect(card).toHaveCount(0);
+  await expect(panel.getByText('The checks pass.')).toBeVisible({ timeout: 15_000 });
+
+  // The mode: Manual by default; its menu is a native one, which answers by itself here.
+  const mode = panel.getByRole('button', { name: 'Mode', exact: true });
+  await expect(mode).toHaveText('Manual');
+  const fromMenu = async (choice: string) => {
+    await app.evaluate(({ ipcMain }, c) => {
+      ipcMain.removeHandler('api:contextMenu');
+      ipcMain.handle('api:contextMenu', () => c);
+    }, choice);
+    try {
+      await mode.click();
+    } finally {
+      await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('api:contextMenu');
+        ipcMain.handle('api:contextMenu', () => null);
+      });
+    }
+  };
+  await fromMenu('mode:auto');
+  await expect(mode).toHaveText('Auto');
+  expect((await view())?.mode).toBe('auto');
+  await fromMenu('mode:default');
+  await expect(mode).toHaveText('Manual');
+  expect((await view())?.mode).toBeNull();
 });
 
 test('Ask Claude on a review thread: the thread shows over the box, can be removed, and goes with the question', async () => {
@@ -545,7 +614,7 @@ test('an agent acts in the app over MCP: marks a file viewed, shows a thread and
 
 test('the Claude box asks about what you have selected or open in the diff', async () => {
   const key = 'github.com/acme/demo#1';
-  const claudeIcon = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: 'Claude', exact: true });
+  const claudeIcon = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ });
   if ((await claudeIcon.getAttribute('aria-pressed')) !== 'true') await claudeIcon.click();
   const panel = win.getByRole('region', { name: 'Claude' });
   const box = panel.getByRole('textbox', { name: 'Ask Claude' });
@@ -732,6 +801,57 @@ test('Ask Claude in a file’s menu puts the file over the Claude box, and what 
   await expect(picked).toHaveCount(0);
 });
 
+test('New conversation starts the Claude conversation over; an earlier session can be continued, or forked', async () => {
+  const key = 'github.com/acme/demo#1';
+  const view = () => win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key);
+  const panel = win.getByRole('region', { name: 'Claude' });
+  const side = win.getByRole('complementary', { name: 'Side panel' });
+  const claudeIcon = win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ });
+  if ((await claudeIcon.getAttribute('aria-pressed')) !== 'true') await claudeIcon.click();
+  await expect.poll(async () => { const v = await view(); return v !== null && v !== undefined && v.busy === null && v.pending.length === 0 && v.background.length === 0; }, { timeout: 20_000 }).toBe(true);
+  const before = (await view())!;
+  expect(before.exchanges.length).toBeGreaterThan(0);
+
+  // The conversation's menu is a native one, which a test can't click: here it answers by itself.
+  const fromMenu = async (choice: string) => {
+    await app.evaluate(({ ipcMain }, c) => {
+      ipcMain.removeHandler('api:contextMenu');
+      ipcMain.handle('api:contextMenu', () => c);
+    }, choice);
+    try {
+      await side.getByRole('button', { name: 'Conversation', exact: true }).click();
+    } finally {
+      await app.evaluate(({ ipcMain }) => {
+        ipcMain.removeHandler('api:contextMenu');
+        ipcMain.handle('api:contextMenu', () => null);
+      });
+    }
+  };
+  await fromMenu('new');
+  const pick = panel.getByRole('button', { name: 'Continue a Claude Code session…' });
+  await expect(pick).toBeVisible({ timeout: 15_000 });
+  expect((await view())?.sessionId).toBeNull();
+
+  // The session it left is in the list; Continue goes on in it, with its conversation.
+  await pick.click();
+  const dialog = win.getByRole('dialog', { name: 'Continue a Claude Code session' });
+  await dialog.getByRole('button', { name: 'Continue', exact: true }).first().click();
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await expect.poll(async () => (await view())?.sessionId, { timeout: 15_000 }).toBe(before.sessionId);
+  await expect.poll(async () => (await view())?.exchanges.length).toBe(before.exchanges.length);
+
+  // Fork goes on in a copy: the same conversation under a new session, the original left as it was.
+  await fromMenu('new');
+  await expect(pick).toBeVisible({ timeout: 15_000 });
+  await fromMenu('continue');
+  await dialog.getByRole('button', { name: 'Fork', exact: true }).first().click();
+  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await expect.poll(async () => (await view())?.exchanges.length, { timeout: 15_000 }).toBe(before.exchanges.length);
+  const forked = (await view())?.sessionId;
+  expect(forked).toBeTruthy();
+  expect(forked).not.toBe(before.sessionId);
+});
+
 test('Collapse all and Expand all fold the file tree and the search results; a new comment takes the focus; a reply box grows with its text', async () => {
   const tree = win.locator('[data-sidebar]');
   const folders = tree.locator('nav[aria-label="Files"] button[aria-expanded]:not([aria-label])');
@@ -739,7 +859,8 @@ test('Collapse all and Expand all fold the file tree and the search results; a n
   await expect.poll(states).toEqual(['true']);
   await tree.getByRole('button', { name: 'Collapse all' }).click();
   await expect.poll(states).toEqual(['false']);
-  await expect(tree.getByText('calc.ts', { exact: true })).toHaveCount(0);
+  // (In the tree itself: the Search panel, hidden beside it, may list the file from an earlier search.)
+  await expect(tree.getByRole('navigation', { name: 'Files' }).getByText('calc.ts', { exact: true })).toHaveCount(0);
   await tree.getByRole('button', { name: 'Expand all' }).click();
   await expect.poll(states).toEqual(['true']);
   await expect(tree.getByText('calc.ts', { exact: true }).first()).toBeVisible();

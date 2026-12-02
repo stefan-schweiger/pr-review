@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { buildConversation, contextTokens, type SessionLine } from '../../core/agents/conversation';
 import type { ClaudePointer } from '../../core/store/claudePointer';
-import type { AgentRequest, ClaudeApp, ClaudeBackgroundTask, ClaudeModelChoice, ClaudeSettings, ClaudeView, Exchange, PendingRequest } from '../../shared/model';
+import { effectiveMode } from '../../shared/agents';
+import type { AgentRequest, ClaudeApp, ClaudeBackgroundTask, ClaudeMode, ClaudeModelChoice, ClaudePermissionAsk, ClaudeSettings, ClaudeView, Exchange, PendingRequest } from '../../shared/model';
 import type { ClaudeProcess, ClaudeProcessOptions } from './claudeProcess';
 
 /** What Claude Code says when the session it's asked to resume no longer exists. */
 export const SESSION_GONE = /No conversation found with session ID|No session found with ID/;
+
+/** Why the conversation can't start over on another session right now. */
+export const SWITCH_REFUSED = 'Claude is answering, or still has something running or waiting. Try again when it’s done.';
 
 /** How long the app's Claude stays after its last answer before it lets Claude Desktop or Claude Code have the session. */
 export const IDLE_MS = 60_000;
@@ -74,6 +78,10 @@ export class PrClaude {
   private turnActive = false;
   /** What Claude started in the background in the app's `claude` and is still running. */
   private background: ClaudeBackgroundTask[] = [];
+  /** What Claude asks to do and waits for your answer about. */
+  private permissions: ClaudePermissionAsk[] = [];
+  /** Whether the app's `claude` runs on the branch (contributing), where it may change files. */
+  private editing = false;
   private stopping = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private changedAt: number | undefined;
@@ -108,6 +116,8 @@ export class PrClaude {
       hiddenMarkers: this.pointer?.hiddenMarkers ?? [],
       dismissedOffers: this.pointer?.dismissedOffers ?? [],
       modelChoice: this.pointer?.modelChoice ?? null,
+      mode: this.pointer?.mode ?? null,
+      permissions: this.process ? this.permissions : [],
       context:
         this.contextTokens === null
           ? null
@@ -173,6 +183,25 @@ export class PrClaude {
     this.publish();
   }
 
+  /** The mode for this conversation (null: Settings › Claude's); the app's `claude` switches to it at once. */
+  async chooseMode(mode: ClaudeMode | null): Promise<void> {
+    await this.savePointer({ ...(await this.loadPointer()), mode });
+    this.process?.setMode(effectiveMode(await this.mode(), this.editing));
+    this.publish();
+  }
+
+  /**
+   * Your answer to what Claude asked: Allow or Deny. `then`: approving a plan, the mode to go on in (it's this
+   * conversation's mode from then on).
+   */
+  async answerPermission(id: string, allow: boolean, then?: ClaudeMode): Promise<void> {
+    if (!this.process || !this.permissions.some((p) => p.id === id)) return;
+    this.process.answer(id, allow, allow && then ? effectiveMode(then, this.editing) : undefined);
+    this.permissions = this.permissions.filter((p) => p.id !== id);
+    if (allow && then) await this.savePointer({ ...(await this.loadPointer()), mode: then });
+    this.publish();
+  }
+
   /** "No" on the choices Claude offered after exchange `exchangeId`: they stop showing. */
   async dismissOffer(exchangeId: string): Promise<void> {
     const pointer = await this.loadPointer();
@@ -192,6 +221,32 @@ export class PrClaude {
     proc.close();
     await proc.ended;
     return true;
+  }
+
+  /** Whether the conversation can start over on another session now: nothing answering, running or waiting. */
+  canSwitch(): boolean {
+    return !this.turnActive && this.background.length === 0 && !this.pending.some((p) => p.state !== 'failed');
+  }
+
+  /**
+   * Starts the conversation over: on a new session (null), which the next question begins, or on an existing Claude
+   * Code session (`sessionId`). The one it leaves stays in Claude Code. The conversation's model choice stays.
+   */
+  async useSession(sessionId: string | null): Promise<void> {
+    if (!this.canSwitch() || !(await this.release())) throw new Error(SWITCH_REFUSED);
+    const { modelChoice, mode } = await this.loadPointer();
+    await this.savePointer({ sessionId, hiddenMarkers: [], dismissedOffers: [], modelChoice, mode });
+    this.pending = [];
+    this.exchanges = [];
+    this.contextTokens = null;
+    this.contextWindow = null;
+    this.changedAt = undefined;
+    this.lastMessage = null;
+    this.lastOwnMessage = null;
+    this.outside = null;
+    this.waitingFor = null;
+    this.error = null;
+    await this.refresh(true);
   }
 
   /** The session id, once the PR has one. */
@@ -215,6 +270,8 @@ export class PrClaude {
       const changedAt = await this.deps.session.changedAt(sessionId, dir).catch(() => undefined);
       if (changedAt !== undefined && changedAt !== this.changedAt) {
         const messages = await this.deps.session.messages(sessionId, dir).catch(() => []);
+        // The conversation started over on another session while this one was read: it's not this conversation's.
+        if ((await this.loadPointer()).sessionId !== sessionId) return;
         this.exchanges = buildConversation(messages);
         this.contextTokens = contextTokens(messages);
         this.lastMessage = messages.at(-1)?.uuid ?? null;
@@ -232,10 +289,15 @@ export class PrClaude {
     this.publish();
   }
 
-  /** The PR closed: the app's Claude finishes what it's answering, then exits. */
+  /**
+   * The PR closed: the app's Claude finishes what it's answering, then exits. What it asked is denied first: nobody is
+   * left to answer, and the turn would wait for it forever.
+   */
   dispose(): void {
     this.disposed = true;
     this.clearIdle();
+    for (const p of this.permissions) this.process?.answer(p.id, false);
+    this.permissions = [];
     this.process?.close();
   }
 
@@ -244,6 +306,12 @@ export class PrClaude {
     this.disposed = true;
     this.clearIdle();
     this.process?.kill();
+  }
+
+  /** The conversation's own mode, else Settings › Claude's. */
+  private async mode(): Promise<ClaudeMode> {
+    const [pointer, settings] = await Promise.all([this.loadPointer(), this.deps.settings()]);
+    return pointer.mode ?? settings.mode ?? 'manual';
   }
 
   /** The conversation's own model and effort, else Settings › Claude's. */
@@ -352,8 +420,11 @@ export class PrClaude {
       this.changedAt = undefined;
     }
     this.error = null;
-    const [choice, mcp] = await Promise.all([this.modelChoice(), this.deps.mcp()]);
+    const [choice, mcp, mode] = await Promise.all([this.modelChoice(), this.deps.mcp(), this.mode()]);
+    this.editing = ctx.editing;
+    this.permissions = [];
     const proc = this.deps.start({
+      mode: effectiveMode(mode, ctx.editing),
       sessionId: id,
       isNew: !exists,
       title: ctx.title,
@@ -371,6 +442,16 @@ export class PrClaude {
       onResult: (error, contextWindow) => {
         if (contextWindow) this.contextWindow = contextWindow;
         this.answered(error);
+      },
+      onPermission: (ask) => {
+        if (this.process !== proc) return;
+        this.permissions = [...this.permissions.filter((p) => p.id !== ask.id), ask];
+        this.clearIdle();
+        this.publish();
+      },
+      onPermissionGone: (id) => {
+        this.permissions = this.permissions.filter((p) => p.id !== id);
+        this.publish();
       },
       onBackground: (tasks) => {
         if (this.process !== proc) return;
@@ -407,6 +488,7 @@ export class PrClaude {
     this.process = null;
     this.turnActive = false;
     this.background = [];
+    this.permissions = [];
     this.clearIdle();
     const stopped = this.stopping;
     this.stopping = false;

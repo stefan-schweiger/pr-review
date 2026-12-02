@@ -9,6 +9,19 @@ const result = (id: string, text: string, isError = false): SessionLine => user(
 const fromApp = (header: string, words: string) => `${header}\n\n${words}\n\n--- PR Review context ---\nPull request …`;
 
 describe('buildConversation', () => {
+  it('drops an offer the tool turned down, and shows the one Claude makes after it', () => {
+    const offer = (id: string, question: string, label: string) => ({
+      type: 'assistant',
+      uuid: `a-${id}`,
+      message: { content: [{ type: 'tool_use', id, name: 'mcp__pr-review__offer_choices', input: { question, choices: [{ label, prompt: 'Add it.' }, { label: 'No', prompt: null }] } }] },
+    });
+    const refused = (id: string) => ({ type: 'user', uuid: `r-${id}`, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: 'Not shown. Leave out "No"…' }] } });
+    const [turnedDown] = buildConversation([user(fromApp('PR Review · request', 'Why here?')), offer('o1', 'Leave a comment?', 'Yes, leave a comment'), refused('o1'), say('Because it replaced a line.', 'end_turn')]);
+    expect(turnedDown?.offer).toBeNull();
+    const [again] = buildConversation([user(fromApp('PR Review · request', 'Why here?')), offer('o1', 'Leave a comment?', 'Yes'), refused('o1'), say('Because it replaced a line.'), offer('o2', 'Add this to your review?', 'Add as a review comment'), say('', 'end_turn')]);
+    expect(again?.offer?.question).toBe('Add this to your review?');
+  });
+
   it("reads PR Review's prompts back: what was asked, about which lines, and the answer with its steps and comments", () => {
     const [ex] = buildConversation([
       user(fromApp('PR Review · src/a.ts, new lines 3–5', 'Is this safe?')),

@@ -13,18 +13,18 @@ describe('AppState', () => {
     const codex = { id: 'b', name: 'Codex', kind: 'command', command: 'codex exec "$PR_PROMPT"', model: '' };
     writeFileSync(join(dir, 'state.json'), JSON.stringify({ settings: { agents: [codex, claude], agentParallel: 3 } }));
     const settings = await new AppState(dir).settings();
-    expect(settings.claude).toEqual({ enabled: true, model: 'opus', effort: '' });
+    expect(settings.claude).toEqual({ enabled: true, model: 'opus', effort: '', mode: 'manual' });
     expect(settings).not.toHaveProperty('agents');
     expect(settings).not.toHaveProperty('agentParallel');
   });
 
   it('has Claude off out of the box (it’s optional), with Claude Code’s default model', async () => {
     writeFileSync(join(dir, 'state.json'), '{}');
-    expect((await new AppState(dir).settings()).claude).toEqual({ enabled: false, model: '', effort: '' });
+    expect((await new AppState(dir).settings()).claude).toEqual({ enabled: false, model: '', effort: '', mode: 'manual' });
   });
 
   it('keeps saved Claude settings', async () => {
     writeFileSync(join(dir, 'state.json'), JSON.stringify({ settings: { claude: { enabled: true, model: 'sonnet', effort: 'high' } } }));
-    expect((await new AppState(dir).settings()).claude).toEqual({ enabled: true, model: 'sonnet', effort: 'high' });
+    expect((await new AppState(dir).settings()).claude).toEqual({ enabled: true, model: 'sonnet', effort: 'high', mode: 'manual' });
   });
 });

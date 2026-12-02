@@ -3,7 +3,9 @@ import type {
   AgentRequest,
   ClaudeApp,
   ClaudeModelChoice,
+  ClaudeMode,
   ClaudeModels,
+  ClaudeSessionSummary,
   ClaudeView,
   AuthStatus,
   BrowserExtensionInfo,
@@ -61,6 +63,16 @@ export interface Api {
   updateReplyDraft(key: string, id: string, body: string): Promise<void>;
   /** Marks a review thread to be resolved when the review is submitted, or (`resolve` false) takes that back. */
   resolveOnSubmit(key: string, threadId: string, resolve: boolean): Promise<void>;
+  /** Starts the pull request's Claude conversation over on a new session; the old one stays in Claude Code. */
+  newClaudeConversation(key: string): Promise<void>;
+  /** Claude Code's sessions for the pull request's repository, for Continue a Claude Code session… */
+  claudeSessions(key: string): Promise<ClaudeSessionSummary[]>;
+  /** Goes on in Claude Code session `id`: in the session itself, or (`fork`) in a copy, leaving it as it is. */
+  continueClaudeSession(key: string, id: string, fork: boolean): Promise<void>;
+  /** The conversation's mode (null: Settings › Claude's); it applies at once. */
+  chooseClaudeMode(key: string, mode: ClaudeMode | null): Promise<void>;
+  /** Allow or Deny what Claude asked; `then`, approving a plan, is the mode to go on in. */
+  answerClaudePermission(key: string, id: string, allow: boolean, then?: ClaudeMode): Promise<void>;
   reply(key: string, threadId: string, body: string): Promise<void>;
   setResolved(key: string, threadId: string, resolved: boolean): Promise<void>;
   react(key: string, subjectId: string, content: ReactionContent, add: boolean): Promise<void>;
@@ -227,6 +239,11 @@ export const API_METHODS = [
   'deleteDrafts',
   'updateReplyDraft',
   'resolveOnSubmit',
+  'newClaudeConversation',
+  'claudeSessions',
+  'continueClaudeSession',
+  'chooseClaudeMode',
+  'answerClaudePermission',
   'reply',
   'setResolved',
   'react',

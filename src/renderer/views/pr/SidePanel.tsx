@@ -1,6 +1,7 @@
 import type { PrPreview, PrSnapshot } from '../../../shared/model';
 import { api, errorText } from '../../api';
-import { Icon, PanelTitle, Spinner } from '../../components/ui';
+import { Octicon } from '../../components/octicons';
+import { Icon, PanelTitle, Skeleton, Spinner } from '../../components/ui';
 import { useClaudeSettings } from '../../state/claude';
 import { setSessionError, useClaudeView } from '../../state/sessions';
 import { getPrUi, leaveCommits, panelMode, type PrUi, showSidePanel, type SidePanelTab, updateUi, usePrUi } from '../../state/ui';
@@ -62,35 +63,81 @@ export function DetailsPanel({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnap
   );
 }
 
-/** Whether Claude is answering, has a question on its way, or something running in the background, for a spinner on its button. */
+/** Whether Claude is answering, has a question on its way, or something running in the background (its icon's sparkle twinkles). */
 export function useClaudeWorking(key: string): boolean {
   const view = useClaudeView(key);
   return view !== undefined && (view.busy !== null || view.background.length > 0 || view.pending.some((p) => p.state !== 'failed'));
 }
 
-/** A small spinner for Claude while it's answering. */
-export function ClaudeSpinner() {
-  return <span className="inline-block w-3 h-3 rounded-full border-2 border-line-2 border-t-accent animate-spin flex-none" aria-hidden="true" />;
-}
-
-/** Opens the pull request's Claude session in Claude Desktop or Claude Code, once there is one. */
-function OpenInClaude({ prKey }: { prKey: string }) {
+/**
+ * The conversation's menu, in the Claude panel's title: start it over on a new session, or go on in a Claude Code
+ * session of this repository (not while Claude works: what it's doing belongs to the session it's in); or open it in
+ * Claude Desktop or Claude Code, once there's a session.
+ */
+function ConversationMenu({ prKey }: { prKey: string }) {
   const hasSession = Boolean(useClaudeView(prKey)?.sessionId);
+  const working = useClaudeWorking(prKey);
   const open = async () => {
-    const choice = await api.contextMenu(claudeMenuItems(hasSession));
-    if (choice === 'open:desktop' || choice === 'open:terminal') await api.openClaudeIn(prKey, choice === 'open:desktop' ? 'desktop' : 'terminal').catch((err: unknown) => setSessionError(prKey, errorText(err)));
+    const choice = await api.contextMenu([
+      { id: 'new', label: 'New Conversation', enabled: hasSession && !working },
+      { id: 'continue', label: 'Continue a Claude Code Session…', enabled: !working },
+      'separator',
+      ...claudeMenuItems(hasSession),
+    ]);
+    try {
+      if (choice === 'new') await api.newClaudeConversation(prKey);
+      if (choice === 'continue') updateUi(prKey, { showClaudeSessions: true });
+      if (choice === 'open:desktop' || choice === 'open:terminal') await api.openClaudeIn(prKey, choice === 'open:desktop' ? 'desktop' : 'terminal');
+    } catch (err) {
+      setSessionError(prKey, errorText(err));
+    }
   };
   return (
     <button
       type="button"
-      aria-label="Open in Claude Desktop or Claude Code"
+      aria-label="Conversation"
       aria-haspopup="menu"
-      title={hasSession ? 'Open this pull request’s session in Claude Desktop or Claude Code' : 'Ask Claude something first: the session starts with the first question'}
+      title="New conversation, continue a Claude Code session, or open this one in Claude Desktop or Claude Code"
       onClick={() => void open()}
       className="grid place-items-center w-7 h-7 rounded-md text-muted hover:text-fg hover:bg-raised cursor-pointer"
     >
-      <Icon name="external" size={13} />
+      <Octicon name="kebab-horizontal" size={14} />
     </button>
+  );
+}
+
+/** The review comments' place while the pull request is still being checked out: their filters and a few cards. */
+function CommentsSkeleton() {
+  const cards = [
+    ['w-1/3', 'w-11/12', 'w-2/3'],
+    ['w-2/5', 'w-4/5', 'w-1/2'],
+    ['w-1/4', 'w-3/4', 'w-3/5'],
+  ];
+  return (
+    <div className="flex flex-col gap-3 px-3 pt-2.5 overflow-hidden">
+      <span className="sr-only">The review comments show once the pull request is checked out.</span>
+      <div aria-hidden="true" className="flex items-center gap-2">
+        <Skeleton className="w-24 h-[26px]" />
+        <Skeleton className="w-32 h-[26px]" />
+        <span className="flex-1" />
+        <Skeleton className="w-7 h-7 flex-none" />
+      </div>
+      {cards.map(([title, first, second], i) => (
+        <div key={i} aria-hidden="true" className="rounded-[9px] border border-line-2 overflow-hidden">
+          <div className="flex items-center h-9 px-3 border-b border-line">
+            <Skeleton className={`h-3 ${title}`} />
+          </div>
+          <div className="flex flex-col gap-2.5 px-3 py-3">
+            <div className="flex items-center gap-2">
+              <Skeleton className="w-[22px] h-[22px] rounded-full! flex-none" />
+              <Skeleton className="w-20 h-3" />
+            </div>
+            <Skeleton className={`h-3 ${first}`} />
+            <Skeleton className={`h-3 ${second}`} />
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -116,9 +163,13 @@ export function SidePanel({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnapsho
   return (
     // data-side-panel: clicks in here (the Claude box) keep a text selection's context, see useTextSelectionContext.
     <aside aria-label="Side panel" data-side-panel className="h-full flex flex-col bg-side">
-      <PanelTitle title={tab === 'claude' ? 'Claude' : 'Comments'}>{claudeOn && tab === 'claude' && <OpenInClaude prKey={key} />}</PanelTitle>
+      <PanelTitle title={tab === 'claude' ? 'Claude' : 'Comments'}>
+        {claudeOn && tab === 'claude' && (
+          <ConversationMenu prKey={key} />
+        )}
+      </PanelTitle>
       <section aria-label="Comments" hidden={tab !== 'comments'} className="flex-1 min-h-0 flex flex-col">
-        {snapshot ? <ConversationsPanel snapshot={snapshot} /> : <StillLoading what="The review comments" />}
+        {snapshot ? <ConversationsPanel snapshot={snapshot} /> : <CommentsSkeleton />}
       </section>
       {claudeOn && (
         <section aria-label="Claude" hidden={tab !== 'claude'} className="flex-1 min-h-0 flex flex-col">

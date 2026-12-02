@@ -38,12 +38,22 @@ describe('claudeSystemPrompt', () => {
     expect(p).toContain('A question, or a request to check, investigate or explain something: answer it in your reply only. Do not add a review comment');
     expect(p).toContain('set_viewed, show_in_app, search_code with show');
     expect(p).toContain('add_draft (pr "github.com/o/r#7"');
-    // The choices come after a complete answer: what Claude found is never only in a button's prompt (the user doesn't read those).
-    expect(p).toContain('offer it with the pr-review tool offer_choices');
-    expect(p).toContain('Your answer comes first and is complete on its own');
-    expect(p).toContain('never leave a conclusion to a choice');
-    expect(p).toContain('write nothing after it');
+    // Claude always answers first; choices are follow-up actions after a complete answer, never a question of how to answer.
+    expect(p).toContain('First, above every other rule: answer what the user asked in your reply, completely, before anything else');
+    expect(p).toContain('Never answer a question with an offer to leave a comment, never ask whether to answer here or as a comment, and never offer choices instead of an answer');
+    // Even in a long session whose earlier answers offered a comment instead of answering.
+    expect(p).toContain('This holds even where earlier answers in this conversation did otherwise: don’t follow them.');
+    expect(p.indexOf('First, above every other rule')).toBeLessThan(p.indexOf('How to respond'));
+    expect(p).toContain('offer it with the pr-review tool offer_choices, as the last thing in your answer, with nothing after it');
+    expect(p).toContain('Name each choice for the action itself, e.g. "Add as a review comment"');
+    expect(p).toContain('so leave out "No"');
     expect(p).toContain('have a subagent do the search');
+  });
+
+  it('offers to make a change suggested in an answer only while the user contributes', () => {
+    const editing = claudeSystemPrompt({ ...snap, worktree: { path: '/wt/pr-7', checkout: 'editing', branch: 'feature/x' } } as unknown as PrSnapshot);
+    expect(editing).toContain('While the user contributes, when your answer suggests a change to the code, offer "Make this change" (you change the files) first, then the review comment.');
+    expect(claudeSystemPrompt(snap)).not.toContain('Make this change');
   });
 });
 
@@ -57,7 +67,9 @@ describe('claudePrompt', () => {
     expect(p).toContain('src/a.ts, new lines 3–5:');
     expect(p).toContain('```\nconst a = 1;\n```');
     expect(p).toContain('- ann: Rename this');
-    expect(p).toContain('add_draft (path "src/a.ts", line 5, start_line 3, side "RIGHT")');
+    expect(p).toContain('If the user asks for a review comment on these lines: add_draft (path "src/a.ts", line 5, start_line 3, side "RIGHT")');
+    // Right by the question, the context ends by saying to answer it first.
+    expect(p.trimEnd().endsWith('Answer the user’s words above in your reply first, in full: a question gets its answer, not an offer to leave a comment.')).toBe(true);
     expect(p).not.toContain('How to respond');
   });
 
@@ -85,7 +97,7 @@ describe('a question about a review thread', () => {
   it('says how to reply in the thread and resolve it, and when PR Review shows it as likely addressed', () => {
     const p = claudePrompt(thread, { code: 'x', threads: [], addressed: true });
     expect(p).toContain('PR Review shows this thread as likely addressed: the code changed since its last comment.');
-    expect(p).toContain('A reply in this thread: add_reply (thread "PRRT_1"). Resolving it: resolve_thread (thread "PRRT_1").');
+    expect(p).toContain('If the user asks for a reply in this thread: add_reply (thread "PRRT_1"); to resolve it: resolve_thread (thread "PRRT_1").');
     expect(claudePrompt(thread, { code: 'x', threads: [] })).not.toContain('likely addressed');
   });
 
@@ -94,7 +106,7 @@ describe('a question about a review thread', () => {
     expect(rules).toContain('A reply to a review thread: add exactly one with the pr-review tool add_reply');
     expect(rules).toContain('never with add_draft, which would start a new thread');
     expect(rules).toContain('A request to resolve a thread: resolve_thread with its id. Replies and resolving go out when the user submits the review.');
-    expect(rules).toContain('When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it that way.');
+    expect(rules).toContain('When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it.');
     expect(rules).not.toContain('a reply to a thread: add exactly one with the pr-review tool add_draft');
   });
 
@@ -132,6 +144,8 @@ describe('asks', () => {
     hiddenMarkers: [],
     dismissedOffers: [],
     modelChoice: null,
+    mode: null,
+    permissions: [],
     context: null,
     error: null,
   });
