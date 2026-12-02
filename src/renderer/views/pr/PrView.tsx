@@ -81,7 +81,8 @@ function Header({ pr, snapshot, view }: { pr: PrPreview; snapshot: PrSnapshot | 
   const ui = usePrUi(key);
   const d = pr.details;
   const since = snapshot ? sinceLastReview(snapshot) : null;
-  const drafts = snapshot?.drafts.length ?? 0;
+  // Draft comments and drafted replies: what goes out with the review.
+  const drafts = (snapshot?.drafts.length ?? 0) + (snapshot?.replyDrafts.length ?? 0);
   return (
     // The views are chosen in the strip of icons on the left; here the title, Review · Contribute in the middle, and the
     // buttons for the view you're in.

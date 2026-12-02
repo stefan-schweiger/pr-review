@@ -552,6 +552,17 @@ export interface ResolvedThread {
   viewerCanUnresolve: boolean;
 }
 
+/** A reply that goes into a pending review (`reviewId`), so it's posted when the review is submitted. */
+export const ADD_REVIEW_REPLY = /* GraphQL */ `
+  mutation ($threadId: ID!, $body: String!, $reviewId: ID!) {
+    addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body, pullRequestReviewId: $reviewId }) {
+      comment {
+        id
+      }
+    }
+  }
+`;
+
 export const RESOLVE_THREAD = /* GraphQL */ `
   mutation ($threadId: ID!) {
     resolveReviewThread(input: { threadId: $threadId }) {

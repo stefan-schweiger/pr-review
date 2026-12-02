@@ -261,7 +261,13 @@ export function SearchPanel({ snapshot, visible }: { snapshot: PrSnapshot; visib
   const toggle = (id: string, open: boolean) => setCollapsed((c) => ({ ...c, [id]: open }));
   /** Every row that can collapse: files, and in the tree its folders (merged chains count once, by their last folder). */
   const collapsible = useMemo(() => (result ? [...result.files.map((f) => f.path), ...(view === 'tree' && tree ? folderIds(tree) : [])] : []), [result, view, tree]);
-  const allCollapsed = collapsible.length > 0 && collapsible.every((id) => collapsed[id]);
+  // Expand all and Collapse all in the panel's header: the results shown now (later ones open as usual).
+  const collapsibleNow = useRef(collapsible);
+  collapsibleNow.current = collapsible;
+  const fold = ui.searchFold;
+  useEffect(() => {
+    if (fold) setCollapsed(fold.open ? {} : Object.fromEntries(collapsibleNow.current.map((id) => [id, true])));
+  }, [fold]);
 
   return (
     <div role="search" aria-label="Find in files" aria-busy={busy} className="h-full flex flex-col bg-side">
@@ -355,9 +361,6 @@ export function SearchPanel({ snapshot, visible }: { snapshot: PrSnapshot; visib
                     className="grid place-items-center w-6 h-6 rounded-md text-muted hover:text-fg hover:bg-raised cursor-pointer"
                   >
                     <Octicon name={view === 'tree' ? 'list-unordered' : 'quote'} size={14} />
-                  </button>
-                  <button type="button" onClick={() => setCollapsed(allCollapsed ? {} : Object.fromEntries(collapsible.map((id) => [id, true])))} className="text-muted hover:text-fg cursor-pointer">
-                    {allCollapsed ? 'Expand all' : 'Collapse all'}
                   </button>
                 </>
               )}

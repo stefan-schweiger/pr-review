@@ -3,6 +3,7 @@ import type { PrSnapshot, ReviewEvent } from '../../shared/model';
 import { api, errorText } from '../api';
 import { Badge, Button, cx, ErrorBox, Icon, MarkdownText } from '../components/ui';
 import { discardUnsent, unsentComments } from '../diff/Composer';
+import { threadLocation } from '../diff/ThreadCard';
 import { focusFile, loadSummary, requestComposer, saveSummary, updateUi } from '../state/ui';
 
 const VERDICTS: { id: ReviewEvent; title: string; desc: string; tone: string }[] = [
@@ -54,7 +55,13 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
   const pendingFromWeb = snapshot.pendingReview?.commentCount ?? 0;
   // Every draft goes out, the ones an agent wrote too (they're marked "from …").
   const drafts = snapshot.drafts;
-  const empty = drafts.length === 0 && pendingFromWeb === 0 && summary.trim() === '' && event === 'COMMENT';
+  // Replies go into the review with the drafts; marked threads are resolved once it's submitted (or, with nothing else
+  // to submit, on their own).
+  const replies = snapshot.replyDrafts;
+  const toResolve = snapshot.resolveDrafts.filter((m) => !snapshot.threads.find((t) => t.id === m.threadId)?.isResolved);
+  const threadOf = (id: string) => snapshot.threads.find((t) => t.id === id);
+  const count = drafts.length + replies.length;
+  const empty = count === 0 && toResolve.length === 0 && pendingFromWeb === 0 && summary.trim() === '' && event === 'COMMENT';
   const blocked = drafts.some((d) => d.unplaceable);
   // Typed but never added: not part of the review, so say so before it goes out without them.
   const [unsent, setUnsent] = useState(() => unsentComments(key, snapshot.drafts));
@@ -135,9 +142,9 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
           )}
           <section aria-labelledby="drafts-h" className="flex flex-col gap-2">
             <h3 id="drafts-h" className="text-[13px] font-semibold text-strong">
-              Comments in this review <span className="text-muted font-normal">{drafts.length + pendingFromWeb}</span>
+              Comments in this review <span className="text-muted font-normal">{count + pendingFromWeb}</span>
             </h3>
-            {drafts.length === 0 && <div className="text-muted text-[12.5px]">No draft comments. Hover a diff line and click "+" to add one.</div>}
+            {count === 0 && <div className="text-muted text-[12.5px]">No draft comments. Hover a diff line and click "+" to add one.</div>}
             {drafts.map((d) => (
               <div key={d.id} className="flex gap-2.5 items-start px-3 py-2.5 rounded-[9px] bg-panel border border-line-2">
                 <span className="flex-1 min-w-0 flex flex-col gap-1.5">
@@ -163,7 +170,60 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
                 </button>
               </div>
             ))}
+            {replies.map((r) => {
+              const t = threadOf(r.threadId);
+              return (
+                <div key={r.id} className="flex gap-2.5 items-start px-3 py-2.5 rounded-[9px] bg-panel border border-line-2">
+                  <span className="flex-1 min-w-0 flex flex-col gap-1.5">
+                    {t ? <PathLine path={t.path} lines={threadLocation(t)} /> : <span className="text-[11.5px] text-muted">A thread no longer on the pull request</span>}
+                    <span className="flex flex-wrap items-center gap-2">
+                      {r.postedId ? <Badge tone="ok">Posted, awaiting submit</Badge> : <Badge tone="info">{r.origin ? `Reply · from ${r.origin.agent}` : 'Reply'}</Badge>}
+                    </span>
+                    <DraftBody body={r.body} />
+                  </span>
+                  {t && (
+                    <Button
+                      size="sm"
+                      className="flex-none"
+                      onClick={() => {
+                        close();
+                        focusFile(key, t.path, t.id);
+                      }}
+                    >
+                      Show
+                    </Button>
+                  )}
+                  <button type="button" aria-label={`Delete reply${t ? ` on ${t.path}` : ''}`} onClick={() => void api.deleteDraft(key, r.id)} className="grid place-items-center flex-none w-[26px] h-[26px] rounded-md bg-raised-2 border border-line-2 text-fg cursor-pointer">
+                    <Icon name="trash" size={12} />
+                  </button>
+                </div>
+              );
+            })}
           </section>
+          {toResolve.length > 0 && (
+            <section aria-labelledby="resolve-h" className="flex flex-col gap-2">
+              <h3 id="resolve-h" className="text-[13px] font-semibold text-strong">
+                Resolved when you submit <span className="text-muted font-normal">{toResolve.length}</span>
+              </h3>
+              {toResolve.map((m) => {
+                const t = threadOf(m.threadId);
+                return (
+                  <div key={m.threadId} className="flex gap-2.5 items-center px-3 py-2.5 rounded-[9px] bg-panel border border-line-2">
+                    <span className="flex-1 min-w-0 flex flex-col gap-1">
+                      {t ? <PathLine path={t.path} lines={threadLocation(t)} /> : <span className="text-[11.5px] text-muted">A thread no longer on the pull request</span>}
+                      <span className="text-[12px] text-muted truncate">
+                        {m.origin ? `Marked by ${m.origin.agent}` : 'Marked'}
+                        {t?.comments[0] ? ` · ${t.comments[0].author}: ${t.comments[0].body.replace(/\s+/g, ' ')}` : ''}
+                      </span>
+                    </span>
+                    <Button size="sm" variant="ghost" className="flex-none" onClick={() => void api.resolveOnSubmit(key, m.threadId, false)}>
+                      Don’t resolve
+                    </Button>
+                  </div>
+                );
+              })}
+            </section>
+          )}
           <section className="flex flex-col gap-1.5">
             <label htmlFor="summary" className="text-[13px] font-semibold text-strong">
               Summary
@@ -200,7 +260,7 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
           <span className="flex-1 text-[12px] text-muted">Drafts are saved locally and only go to GitHub when you submit.</span>
           <Button onClick={close}>Keep drafting</Button>
           <Button variant="primary" disabled={busy || empty || blocked} title={blocked ? 'Move or delete drafts on changed lines first' : undefined} onClick={() => void submit()}>
-            {busy ? 'Submitting…' : drafts.length > 0 ? `Submit review (${drafts.length})` : 'Submit review'}
+            {busy ? 'Submitting…' : count > 0 ? `Submit review (${count})` : 'Submit review'}
           </Button>
         </div>
       </div>

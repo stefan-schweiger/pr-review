@@ -1,5 +1,5 @@
 import type { ViewedFailure } from '../github/reviews';
-import type { CodeSearchQuery, CodeSearchResult, DiffSide, Draft, DraftOrigin, FileDiffModel, PrSnapshot, RevealTarget } from '../../shared/model';
+import type { CodeSearchQuery, CodeSearchResult, DiffSide, Draft, DraftOrigin, FileDiffModel, PrSnapshot, ReplyDraft, RevealTarget } from '../../shared/model';
 
 export interface AgentDraftInput {
   path: string;
@@ -19,8 +19,14 @@ export interface ReviewBridge {
   snapshot(pr: string): PrSnapshot;
   fileDiff(pr: string, path: string): Promise<FileDiffModel | null>;
   addDraft(pr: string, input: AgentDraftInput, origin: DraftOrigin): Promise<Draft>;
-  updateDraft(pr: string, id: string, body: string): Promise<Draft>;
+  /** Changes a draft comment or a drafted reply (by its id). */
+  updateDraft(pr: string, id: string, body: string): Promise<Draft | ReplyDraft>;
+  /** Deletes a draft comment or a drafted reply (by its id). */
   deleteDraft(pr: string, id: string): Promise<void>;
+  /** A reply to a review thread that goes out with the user's review. */
+  addReply(pr: string, threadId: string, body: string, origin: DraftOrigin): Promise<ReplyDraft>;
+  /** Marks a review thread to be resolved when the user submits the review (or takes that back). */
+  resolveThread(pr: string, threadId: string, resolve: boolean, origin: DraftOrigin): Promise<void>;
   /** The user's Viewed checkboxes (GitHub keeps them for the user only); returns the files GitHub refused. */
   setViewed(pr: string, paths: string[], viewed: boolean): Promise<ViewedFailure[]>;
   searchCode(pr: string, query: CodeSearchQuery): Promise<CodeSearchResult>;

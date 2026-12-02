@@ -1,7 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { isAgentDraft } from '../../shared/drafts';
-import type { Draft, PrSnapshot } from '../../shared/model';
+import type { Draft, PrSnapshot, ReplyDraft } from '../../shared/model';
 import type { ReviewBridge } from './reviewBridge';
 
 /** Who is calling, for the drafts it adds: "Claude" (the app's own), "Claude Code", or another MCP client. */
@@ -34,6 +33,8 @@ const draftView = (d: Draft) => ({
   posted: d.postedThreadId !== undefined,
 });
 
+const replyView = (r: ReplyDraft) => ({ id: r.id, thread: r.threadId, body: r.body, by: r.origin ? r.origin.agent : 'user', posted: r.postedId !== undefined });
+
 /** The PR as an agent needs it: details, changed files, review threads where they sit now, and the pending drafts. */
 function prView(s: PrSnapshot) {
   const d = s.details;
@@ -58,6 +59,8 @@ function prView(s: PrSnapshot) {
       resolved: t.isResolved,
       outdated: t.isOutdated,
       comments: t.comments.map((c) => ({ author: c.author, body: c.body })),
+      draft_replies: s.replyDrafts.filter((r) => r.threadId === t.id).map(replyView),
+      resolve_on_submit: s.resolveDrafts.some((m) => m.threadId === t.id),
     })),
     drafts: s.drafts.map(draftView),
   };
@@ -82,11 +85,12 @@ export function ranges(lines: readonly number[]): string {
   return parts.length > 0 ? parts.join(', ') : 'none';
 }
 
-/** The draft `id` of PR `pr`, if an agent may change it: one an agent wrote and the user hasn't edited. */
-function agentDraft(bridge: ReviewBridge, pr: string, id: string): Draft {
-  const draft = bridge.snapshot(pr).drafts.find((d) => d.id === id);
+/** The draft comment or drafted reply `id` of PR `pr`, if an agent may change it: one an agent wrote and the user hasn't edited. */
+function agentDraft(bridge: ReviewBridge, pr: string, id: string): Draft | ReplyDraft {
+  const snap = bridge.snapshot(pr);
+  const draft = snap.drafts.find((d) => d.id === id) ?? snap.replyDrafts.find((r) => r.id === id);
   if (!draft) throw new Error(`There is no draft ${id}. list_drafts shows the current ones.`);
-  if (!isAgentDraft(draft)) throw new Error("That draft is the user's (they wrote or edited it); an agent can't change it.");
+  if (!draft.origin) throw new Error("That draft is the user's (they wrote or edited it); an agent can't change it.");
   return draft;
 }
 
@@ -133,11 +137,16 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
     'list_drafts',
     {
       title: 'List draft comments',
-      description: "The pending review's draft comments in PR Review: the user's own, and the ones agents added (`by`).",
+      description:
+        "What goes out with the user's review in PR Review: draft comments (`comments`), replies to review threads (`replies`) and the threads to resolve then (`resolve`). The user's own, and the ones agents added (`by`).",
       inputSchema: { pr: PR },
       annotations: { readOnlyHint: true },
     },
-    async ({ pr }) => guarded(async () => json(bridge.snapshot(pr).drafts.map(draftView))),
+    async ({ pr }) =>
+      guarded(async () => {
+        const s = bridge.snapshot(pr);
+        return json({ comments: s.drafts.map(draftView), replies: s.replyDrafts.map(replyView), resolve: s.resolveDrafts.map((m) => ({ thread: m.threadId, by: m.origin ? m.origin.agent : 'user' })) });
+      }),
   );
 
   server.registerTool(
@@ -170,10 +179,41 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
   );
 
   server.registerTool(
+    'add_reply',
+    {
+      title: 'Reply to a review thread',
+      description:
+        "Adds a reply to a review thread to the user's pending review in PR Review: it goes out in the thread when the user submits the review (add_draft would start a new thread instead). " +
+        'The thread is its id: get_pr lists them, and a prompt about a thread names it in its header ("PR Review · thread <id> on …").',
+      inputSchema: { pr: PR, thread: z.string().describe('The review thread id'), body: z.string().min(1).describe('Markdown') },
+    },
+    async ({ pr, thread, body }) =>
+      guarded(async () => {
+        const reply = await bridge.addReply(pr, thread, body, origin());
+        return text(`Added reply ${reply.id} to thread ${thread}. It goes out in the thread when the user submits the review in PR Review.`);
+      }),
+  );
+
+  server.registerTool(
+    'resolve_thread',
+    {
+      title: 'Resolve a review thread',
+      description:
+        'Marks a review thread to be resolved when the user submits the review in PR Review (after any reply to it); the user sees the mark and can take it back. resolve false takes your mark back.',
+      inputSchema: { pr: PR, thread: z.string().describe('The review thread id'), resolve: z.boolean().default(true) },
+    },
+    async ({ pr, thread, resolve }) =>
+      guarded(async () => {
+        await bridge.resolveThread(pr, thread, resolve, origin());
+        return text(resolve ? `Thread ${thread} will be resolved when the user submits the review in PR Review.` : `Thread ${thread} won't be resolved when the review is submitted.`);
+      }),
+  );
+
+  server.registerTool(
     'update_draft',
     {
       title: 'Change a draft comment',
-      description: 'Replaces the text of a draft an agent added that the user has not edited.',
+      description: 'Replaces the text of a draft comment or reply an agent added that the user has not edited.',
       inputSchema: { pr: PR, id: z.string(), body: z.string().min(1) },
     },
     async ({ pr, id, body }) =>
@@ -188,7 +228,7 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
     'delete_draft',
     {
       title: 'Delete a draft comment',
-      description: 'Deletes a draft an agent added that the user has not edited.',
+      description: 'Deletes a draft comment or reply an agent added that the user has not edited.',
       inputSchema: { pr: PR, id: z.string() },
       annotations: { destructiveHint: true },
     },

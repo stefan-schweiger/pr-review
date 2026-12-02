@@ -17,6 +17,12 @@ const bridge: ReviewBridge = {
   addDraft: async () => {
     throw new Error('unused');
   },
+  addReply: async () => {
+    throw new Error('unused');
+  },
+  resolveThread: async () => {
+    throw new Error('unused');
+  },
   updateDraft: async () => {
     throw new Error('unused');
   },

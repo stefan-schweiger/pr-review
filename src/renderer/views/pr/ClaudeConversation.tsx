@@ -10,6 +10,7 @@ import { askClaude, loadClaudeModels, useClaudeSettings } from '../../state/clau
 import { useClaudeView, useSnapshot } from '../../state/sessions';
 import { Octicon } from '../../components/octicons';
 import { focusFile, openFileTab, updateUi, usePrUi } from '../../state/ui';
+import { readUnsent, writeUnsent } from '../../state/unsent';
 import { setViewContext, useViewContext } from '../../state/viewContext';
 
 /** How long Claude worked: "42s", "3m 5s". */
@@ -160,8 +161,10 @@ function ExchangeView({ snapshot, view, exchange, ask, highlighted, shown }: { s
   const live = ask.status === 'answering';
   const elapsed = useElapsed(exchange.at, exchange.endedAt, live);
   const comments = snapshot.drafts.filter((d) => exchange.draftIds.includes(d.id));
-  // Comments it added that you haven't edited (an edited one is yours, and "Delete them" leaves it).
-  const untouched = comments.filter((d) => d.origin !== undefined);
+  const replies = snapshot.replyDrafts.filter((r) => exchange.draftIds.includes(r.id));
+  const added = comments.length + replies.length;
+  // Comments and replies it added that you haven't edited (an edited one is yours, and "Delete them" leaves it).
+  const untouched = [...comments, ...replies].filter((d) => d.origin !== undefined);
   const latest = view.exchanges.at(-1)?.id === exchange.id;
   // Its offer stands until it's answered: by a choice, by anything asked since, or by "No".
   const offering = exchange.offer !== null && exchange.done && latest && view.pending.length === 0 && !view.dismissedOffers.includes(exchange.id);
@@ -201,10 +204,10 @@ function ExchangeView({ snapshot, view, exchange, ask, highlighted, shown }: { s
           </ul>
         )}
         {exchange.reply && <MarkdownText text={exchange.reply} className="text-comment text-fg break-words" />}
-        {comments.length > 0 && (
+        {added > 0 && (
           <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
             <span>
-              {comments.length} comment{comments.length === 1 ? '' : 's'} added to your review:
+              {added} {replies.length === 0 ? (added === 1 ? 'comment' : 'comments') : comments.length === 0 ? (added === 1 ? 'reply' : 'replies') : 'comments and replies'} added to your review:
             </span>
             {comments.map((d) => (
               <Button key={d.id} size="sm" title={`Go to the comment on ${d.path}:${d.line}`} onClick={() => focusFile(key, d.path, null, `draft-${d.id}`)}>
@@ -214,6 +217,20 @@ function ExchangeView({ snapshot, view, exchange, ask, highlighted, shown }: { s
                 </span>
               </Button>
             ))}
+            {replies.map((r) => {
+              const t = snapshot.threads.find((x) => x.id === r.threadId);
+              if (!t) return null;
+              const at = t.anchor.line !== undefined ? `:${t.anchor.line}` : '';
+              return (
+                <Button key={r.id} size="sm" title={`Go to the reply in the thread on ${t.path}${at}`} onClick={() => focusFile(key, t.path, t.id)}>
+                  <Icon name="comment" size={12} />
+                  <span className="font-mono">
+                    Reply · {t.path.split('/').at(-1)}
+                    {at}
+                  </span>
+                </Button>
+              );
+            })}
             {untouched.length > 0 && (
               <button
                 type="button"
@@ -399,7 +416,8 @@ function Where({ path, at, title, onClick }: { path: string; at: string; title: 
 /** The lines your next question is about: selected in a diff, by their numbers or as text (and what on the line, if part of it). */
 function LinesReference({ snapshot, target, selection, onRemove }: { snapshot: PrSnapshot; target: LineTarget; selection?: TextSelection; onRemove(): void }) {
   const lines = target.startLine === target.endLine ? String(target.startLine) : `${target.startLine}–${target.endLine}`;
-  const old = target.side === 'LEFT' ? ' (old)' : '';
+  // Old lines, and lines in Local changes (the checkout's, not on GitHub), say so.
+  const old = `${target.side === 'LEFT' ? ' (old)' : ''}${target.local ? ' (local changes)' : ''}`;
   return (
     <Reference
       title={selection ? `Your next question is about “${selection.text}” on line ${lines}${old}, columns ${columns(selection)}, with its code and the comments on it` : `Your next question is about line${lines.includes('–') ? 's' : ''} ${lines}${old}, with the code and the comments on them`}
@@ -413,12 +431,15 @@ function LinesReference({ snapshot, target, selection, onRemove }: { snapshot: P
   );
 }
 
-/** The file open in the tab you're on: your next question is about it, until you remove it or go to another tab. */
-function FileReference({ path, onRemove }: { path: string; onRemove(): void }) {
+/**
+ * A file your next question is about: one you picked (Ask Claude in its menu), until you send or remove it; or the
+ * one open in the tab you're on, until you remove it or go to another tab.
+ */
+function FileReference({ path, picked, onRemove }: { path: string; picked: boolean; onRemove(): void }) {
   return (
-    <Reference title={`Your next question is about ${path}, the file open in this tab`} icon={<Icon name="file" size={12} />} onRemove={onRemove} removeLabel="Don’t ask about this file">
+    <Reference title={picked ? `Your next question is about ${path}` : `Your next question is about ${path}, the file open in this tab`} icon={<Icon name="file" size={12} />} onRemove={onRemove} removeLabel="Don’t ask about this file">
       <span className="font-mono text-fg min-w-0 truncate">{path.split('/').at(-1)}</span>
-      <span className="text-muted flex-none">open</span>
+      {!picked && <span className="text-muted flex-none">open</span>}
     </Reference>
   );
 }
@@ -503,7 +524,10 @@ function ModelBar({ prKey, view, onError }: { prKey: string; view: ClaudeView | 
 export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; shown: boolean }) {
   const key = snapshot.key;
   const view = useClaudeView(key);
-  const [text, setText] = useState('');
+  // What you've typed and not sent yet stays, per pull request, when you switch tabs or restart, until it's sent or cleared.
+  const draftKey = `claude-box:${key}`;
+  const [text, setText] = useState(() => readUnsent(draftKey) ?? '');
+  useEffect(() => writeUnsent(draftKey, text), [draftKey, text]);
   const [error, setError] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -537,12 +561,14 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
     const el = list.current;
     if (el && shown) el.scrollTop = el.scrollHeight;
   }, [shown, view?.exchanges.length, view?.pending.length, last?.reply, last?.activity.length]);
-  // "Ask Claude" on a thread: it shows over the box, which takes the focus. Without one, the box asks about what you're
-  // looking at in the diff: the lines you selected, or the thread you're in. Either way × asks about nothing.
+  // "Ask Claude" on a thread, or in a file's menu: it shows over the box, which takes the focus. Without one, the box
+  // asks about what you're looking at in the diff: the lines you selected, or the thread you're in. Either way × asks
+  // about nothing.
   const ui = usePrUi(key);
   const { focusAsk, claudeRef } = ui;
   const context = useViewContext(key);
-  const threadId = claudeRef?.threadId ?? (context?.kind === 'thread' ? context.threadId : null);
+  const pickedFile = claudeRef?.kind === 'file' ? claudeRef.path : undefined;
+  const threadId = claudeRef?.kind === 'thread' ? claudeRef.threadId : !claudeRef && context?.kind === 'thread' ? context.threadId : null;
   const refThread = threadId ? snapshot.threads.find((t) => t.id === threadId) : undefined;
   const refLines = !claudeRef && context?.kind === 'lines' ? context.target : undefined;
   const refSelection = refLines && context?.kind === 'lines' ? context.selection : undefined;
@@ -551,7 +577,7 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
   const openFile = ui.view === 'files' && activeTab?.kind === 'file' ? activeTab.path : null;
   const [ignoredFile, setIgnoredFile] = useState<string | null>(null);
   useEffect(() => setIgnoredFile(null), [openFile]);
-  const refFile = !refThread && !refLines && openFile && openFile !== ignoredFile ? openFile : undefined;
+  const refFile = pickedFile ?? (!refThread && !refLines && openFile && openFile !== ignoredFile ? openFile : undefined);
   const dropReference = () => {
     updateUi(key, { claudeRef: null });
     setViewContext(key, null);
@@ -650,7 +676,7 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
             ) : refLines ? (
               <LinesReference snapshot={snapshot} target={refLines} selection={refSelection} onRemove={dropReference} />
             ) : refFile ? (
-              <FileReference path={refFile} onRemove={() => setIgnoredFile(refFile)} />
+              <FileReference path={refFile} picked={pickedFile !== undefined} onRemove={pickedFile ? dropReference : () => setIgnoredFile(refFile)} />
             ) : (
               <span className="text-[11.5px] text-faint truncate" title="Select lines in a diff, or click into a comment, and your question is about that">
                 About the whole pull request

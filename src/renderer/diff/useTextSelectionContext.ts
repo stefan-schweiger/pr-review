@@ -82,7 +82,7 @@ const sameRange = (a: Range | null | undefined, b: Range | null | undefined) =>
  * the document's selection only names the host, so each diff's root is asked for its own (Chromium's
  * `ShadowRoot.getSelection`).
  */
-export function useTextSelectionContext(key: string, root: RefObject<HTMLElement | null>, active: boolean): void {
+export function useTextSelectionContext(key: string, root: RefObject<HTMLElement | null>, active: boolean, local: boolean): void {
   useEffect(() => {
     if (!active) return;
     let frame = 0;
@@ -98,8 +98,10 @@ export function useTextSelectionContext(key: string, root: RefObject<HTMLElement
       if (!pressing) armed = false;
       const now = selectionIn(el);
       if (!now || sameRange(now.range, before)) return;
-      const target = selectedLines(now.range, now.shadow, now.path);
-      if (!target) return;
+      const lines = selectedLines(now.range, now.shadow, now.path);
+      if (!lines) return;
+      // In Local changes, the lines are the checkout's (see LineTarget.local).
+      const target = local ? { ...lines, local: true } : lines;
       // Within one line, what you picked on it (a word, a name) and where; across lines, the lines say it all.
       const selection = target.startLine === target.endLine ? selectionOnLine(now.range) : null;
       setViewContext(key, { kind: 'lines', target, from: 'text', ...(selection ? { selection } : {}) });
@@ -133,5 +135,5 @@ export function useTextSelectionContext(key: string, root: RefObject<HTMLElement
       document.removeEventListener('pointerup', onUp, true);
       document.removeEventListener('selectionchange', schedule);
     };
-  }, [key, root, active]);
+  }, [key, root, active, local]);
 }

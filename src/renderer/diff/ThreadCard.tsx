@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CommentView, PrSnapshot, ThreadView } from '../../shared/model';
+import type { CommentView, PrSnapshot, ReplyDraft, ThreadView } from '../../shared/model';
 import type { ContextMenuItem } from '../../shared/ipc';
 import { tierLabel, tierTone, uncertainPlacement } from '../../shared/labels';
 import { isClaudeGenerated } from '../../shared/triage';
@@ -8,11 +8,12 @@ import { parseHunkSide } from '../../core/anchor/fuzzy';
 import { api, errorText } from '../api';
 import { Octicon } from '../components/octicons';
 import { Reactions } from '../components/Reactions';
-import { Avatar, Badge, Button, cx, Icon, Markdown, timeAgo } from '../components/ui';
+import { Avatar, Badge, Button, cx, Icon, Markdown, MarkdownText, timeAgo } from '../components/ui';
 import { useClaudeSettings } from '../state/claude';
 import { askAboutThread, focusFile } from '../state/ui';
 import { setViewContext, useSelectedThread } from '../state/viewContext';
 import { CommentEditor } from './CommentEditor';
+import { AgentAvatar } from './Composer';
 import { loadFile } from './useFileDiff';
 
 export function threadLocation(t: ThreadView): string {
@@ -130,6 +131,68 @@ const quote = (body: string) =>
     .join('\n') + '\n\n';
 
 /** One comment in GitHub's layout: replies are indented under a thread line and sit on a darker background. */
+/**
+ * A reply that goes out with your review (Claude's, from add_reply), under the thread's comments: Edit makes it yours,
+ * Delete drops it.
+ */
+function ReplyDraftItem({ snapshot, reply, run }: { snapshot: PrSnapshot; reply: ReplyDraft; run(fn: () => Promise<void>): void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(reply.body);
+  const save = () => {
+    if (!text.trim()) return;
+    run(async () => {
+      await api.updateReplyDraft(snapshot.key, reply.id, text);
+      setEditing(false);
+    });
+  };
+  return (
+    <div data-reply-draft={reply.id} className="flex flex-col gap-2 px-3 pt-2.5 pb-3 bg-inset border-t border-line">
+      <div className="flex items-center gap-2 min-w-0" title="Goes out in this thread when you submit your review">
+        {reply.origin ? <AgentAvatar name={reply.origin.agent} size={22} /> : <Avatar login={snapshot.viewer} url={snapshot.viewerAvatarUrl} size={22} />}
+        <Badge tone="info">{reply.origin ? `Draft reply · from ${reply.origin.agent}` : 'Draft reply'}</Badge>
+      </div>
+      {editing ? (
+        <div className="relative flex flex-col gap-2">
+          <label className="sr-only" htmlFor={`reply-draft-${reply.id}`}>
+            Draft reply
+          </label>
+          <textarea
+            id={`reply-draft-${reply.id}`}
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save();
+              if (e.key === 'Escape') setEditing(false);
+            }}
+            className="resize-none field-sizing-content min-h-[calc(3lh_+_18px)] max-h-[calc(14lh_+_18px)] px-2.5 py-2 rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" disabled={!text.trim()} onClick={save}>
+              Save
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <MarkdownText text={reply.body} className="text-comment text-fg break-words" />
+          <div className="flex items-center justify-end gap-2">
+            <Button size="sm" variant="ghost" title={reply.origin ? `Once you edit it, it's your reply (${reply.origin.agent} can't change it any more)` : undefined} onClick={() => (setText(reply.body), setEditing(true))}>
+              Edit
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => run(() => api.deleteDraft(snapshot.key, reply.id))}>
+              Delete
+            </Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function CommentItem({ snapshot, comment, reply, clamp, onQuote }: { snapshot: PrSnapshot; comment: CommentView; reply: boolean; clamp: boolean; onQuote(text: string): void }) {
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -278,6 +341,7 @@ export function ThreadCard({
       setReply('');
     });
   const setResolved = (resolved: boolean) => void run(() => api.setResolved(key, thread.id, resolved));
+  const toResolve = snapshot.resolveDrafts.find((m) => m.threadId === thread.id);
   const quoteInto = (text: string) => {
     setReply((r) => (r ? `${r}\n${text}` : text));
     setExpanded(true);
@@ -435,6 +499,21 @@ export function ThreadCard({
           {thread.comments.map((c, i) => (
             <CommentItem key={c.id} snapshot={snapshot} comment={c} reply={i > 0} clamp={panel} onQuote={quoteInto} />
           ))}
+          {snapshot.replyDrafts
+            .filter((r) => r.threadId === thread.id)
+            .map((r) => (
+              <ReplyDraftItem key={r.id} snapshot={snapshot} reply={r} run={(fn) => void run(fn)} />
+            ))}
+          {toResolve && !thread.isResolved && (
+            // Right-aligned, so in a card too narrow for the note beside it, the button wraps under it.
+            <div role="status" className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 px-3 py-2 bg-inset border-t border-line text-[12.5px]">
+              <Octicon name="check-circle" size={14} className="text-add flex-none" />
+              <span className="grow basis-52 min-w-0 text-soft">{toResolve.origin ? `${toResolve.origin.agent} marked this conversation` : 'Marked'} to be resolved when you submit your review.</span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => api.resolveOnSubmit(key, thread.id, false))}>
+                Don’t resolve
+              </Button>
+            </div>
+          )}
           {thread.viewerCanReply && (
             // @container: the hint by the reply buttons goes when the card is too narrow for it and them on one row.
             <div className={cx('@container relative flex flex-col gap-2 px-3 pt-2.5 pb-3', thread.comments.length > 1 && 'bg-inset')}>
@@ -444,7 +523,6 @@ export function ThreadCard({
               <textarea
                 ref={replyBox}
                 id={`reply-${variant}-${thread.id}`}
-                rows={reply.includes('\n') ? 4 : 1}
                 value={reply}
                 onChange={(e) => setReply(e.target.value)}
                 onKeyDown={(e) => {
@@ -452,7 +530,8 @@ export function ThreadCard({
                   if (e.key === 'Escape') setReply('');
                 }}
                 placeholder="Write a reply"
-                className="w-full resize-y min-h-[32px] px-2.5 py-[5px] rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
+                // Grows with what's typed, wrapped lines too, up to about 5 lines; then it scrolls.
+                className="w-full resize-none field-sizing-content min-h-[32px] max-h-[calc(5lh_+_12px)] px-2.5 py-[5px] rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
               />
               {/* Under the box, until you type: Ask Claude on the left, Resolve on the right. */}
               {!thread.isResolved && !reply.trim() && (thread.viewerCanResolve || askClaude) && (

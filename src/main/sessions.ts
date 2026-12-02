@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pollDeviceToken, startDeviceFlow } from '../core/github/deviceFlow';
 import { TokenStore } from './tokenStore';
 import type { Api, InvokeMethods, ContextMenuItem } from '../shared/ipc';
-import { prKey, repoSlug, type AgentRequest, type CheckoutMode, type ClaudeApp, type CodeSearchQuery, type CodeSearchResult, type Draft, type DraftOrigin, type FileDiffModel, type McpStatus, type PrSnapshot, type PrEvent, type PrRef, type BrowserExtensionInfo, type RepoMapping, type RevealTarget, type StaleWorktree, type WorktreeInfo } from '../shared/model';
+import { prKey, repoSlug, type AgentRequest, type CheckoutMode, type ClaudeApp, type CodeSearchQuery, type CodeSearchResult, type Draft, type DraftOrigin, type FileDiffModel, type McpStatus, type PrSnapshot, type ReplyDraft, type PrEvent, type PrRef, type BrowserExtensionInfo, type RepoMapping, type RevealTarget, type StaleWorktree, type WorktreeInfo } from '../shared/model';
 import { parsePrInput } from '../shared/prInput';
 import { GhTokenProvider } from '../core/github/auth';
 import { endpointsFor, GitHubClient } from '../core/github/client';
@@ -15,7 +15,7 @@ import { canonicalPath, listWorktrees, removalBlocker, removeWorktree, samePath 
 import { closedPrsFor, type ClosedPr, type PrLookup } from '../core/github/closedPrs';
 import { mergeMappings, remotesOf, repoTopLevel, scanRoots } from '../core/repos/registry';
 import { AppState } from '../core/store/appState';
-import { DraftStore } from '../core/store/drafts';
+import { DraftStore, ThreadDraftStore } from '../core/store/drafts';
 import { openInEditor } from './editor';
 import { setupInfo } from './setup';
 import { checkForUpdate } from './updates';
@@ -77,6 +77,7 @@ function claude(args: string[]): Promise<string> {
 export class SessionRegistry implements ReviewBridge {
   readonly appState: AppState;
   private readonly drafts: DraftStore;
+  private readonly threadDrafts: ThreadDraftStore;
   private readonly sessions = new Map<string, PrSession>();
   private readonly opening = new Map<string, Promise<void>>();
   private readonly clients = new Map<string, GitHubClient>();
@@ -104,6 +105,7 @@ export class SessionRegistry implements ReviewBridge {
   constructor(private readonly host: RegistryHost) {
     this.appState = new AppState(host.userDataDir);
     this.drafts = new DraftStore((key) => this.appState.draftsFile(key));
+    this.threadDrafts = new ThreadDraftStore((key) => this.appState.threadDraftsFile(key));
     this.tokens = new TokenStore(host.userDataDir);
     this.mcpTokens = new McpTokenStore(host.userDataDir);
     // Open PRs' Claude sessions: what's asked here, in Claude Desktop or in Claude Code shows as it happens.
@@ -133,8 +135,12 @@ export class SessionRegistry implements ReviewBridge {
 
   /** What a line ask carries: the asked lines (from the head, or the base for old lines) and the threads on them. */
   private async lineContext(session: PrSession, target: NonNullable<AgentRequest['target']>): Promise<LineContext> {
-    const file = await session.readFile(target.side === 'LEFT' ? 'base' : 'head', target.path);
+    // Lines in Local changes: the new ones as the file is in the checkout, the old ones at the latest push. No review
+    // thread is on them.
+    const rev = target.local ? (target.side === 'LEFT' ? 'head' : 'worktree') : target.side === 'LEFT' ? 'base' : 'head';
+    const file = await session.readFile(rev, target.path);
     const code = file.missing || file.binary ? null : file.contents.split('\n').slice(target.startLine - 1, target.endLine).join('\n');
+    if (target.local) return { code, threads: [] };
     const threads = (session.current?.threads ?? []).filter((t) => {
       const start = t.anchor.line;
       const end = t.anchor.endLine ?? start;
@@ -149,7 +155,7 @@ export class SessionRegistry implements ReviewBridge {
     if (request.kind !== 'thread' || !request.thread) return null;
     const thread = session.current?.threads.find((t) => t.id === request.thread?.id);
     const code = request.target ? (await this.lineContext(session, request.target)).code : null;
-    return { code, threads: (thread?.comments ?? []).map((c) => ({ author: c.author, body: c.body })) };
+    return { code, threads: (thread?.comments ?? []).map((c) => ({ author: c.author, body: c.body })), ...(thread?.triage === 'likely-addressed' ? { addressed: true } : {}) };
   }
 
   /**
@@ -277,8 +283,16 @@ export class SessionRegistry implements ReviewBridge {
     return session.addAgentDraft(input, origin);
   }
 
-  updateDraft(pr: string, id: string, body: string): Promise<Draft> {
+  updateDraft(pr: string, id: string, body: string): Promise<Draft | ReplyDraft> {
     return this.bridgeSession(pr).updateAgentDraft(id, body);
+  }
+
+  addReply(pr: string, threadId: string, body: string, origin: DraftOrigin): Promise<ReplyDraft> {
+    return this.bridgeSession(pr).addAgentReply(threadId, body, origin);
+  }
+
+  resolveThread(pr: string, threadId: string, resolve: boolean, origin: DraftOrigin): Promise<void> {
+    return this.bridgeSession(pr).resolveOnSubmit(threadId, resolve, origin);
   }
 
   deleteDraft(pr: string, id: string): Promise<void> {
@@ -483,6 +497,7 @@ export class SessionRegistry implements ReviewBridge {
           const session = new PrSession(ref, {
             appState: this.appState,
             drafts: this.drafts,
+            threadDrafts: this.threadDrafts,
             client: this.client(ref.host),
             viewer: viewer.login,
             viewerAvatarUrl: viewer.avatarUrl,
@@ -538,6 +553,8 @@ export class SessionRegistry implements ReviewBridge {
       saveDraft: (key, draft) => this.session(key).saveDraft(draft),
       deleteDraft: (key, id) => this.session(key).deleteDraft(id),
       deleteDrafts: (key, ids) => this.session(key).deleteDrafts(ids),
+      updateReplyDraft: async (key, id, body) => void (await this.session(key).updateReply(id, body, false)),
+      resolveOnSubmit: (key, threadId, resolve) => this.session(key).resolveOnSubmit(threadId, resolve),
       reply: (key, threadId, body) => this.session(key).reply(threadId, body),
       setResolved: (key, threadId, resolved) => this.session(key).setResolved(threadId, resolved),
       react: (key, subjectId, content, add) => this.session(key).react(subjectId, content, add),

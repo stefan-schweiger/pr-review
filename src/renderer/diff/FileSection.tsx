@@ -1,5 +1,5 @@
 import { FileDiff } from '@pierre/diffs/react';
-import type { DiffLineAnnotation, FileDiffMetadata, SelectedLineRange } from '@pierre/diffs';
+import type { DiffLineAnnotation, FileDiffMetadata, OnDiffLineEnterLeaveProps, SelectedLineRange } from '@pierre/diffs';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { asks as allAsks, type Ask } from '../../shared/agents';
 import { LOCAL_CHANGES, type DiffSide, type Draft, type FileEntry, type PrSnapshot, type ThreadView } from '../../shared/model';
@@ -15,6 +15,7 @@ import { useDiffAppearance } from '../state/settings';
 import { Composer, DraftCard } from './Composer';
 import { AskCard } from './AskCard';
 import { useClaudeView } from '../state/sessions';
+import { useClaudeSettings } from '../state/claude';
 import { ThreadCard } from './ThreadCard';
 import { clearSelectedLines, setViewContext } from '../state/viewContext';
 import { StickyScrollbars } from './StickyScrollbars';
@@ -95,9 +96,14 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
   );
   const drafts = useMemo(() => snapshot.drafts.filter((d) => d.path === file.path), [snapshot.drafts, file.path]);
   const claude = useClaudeView(key);
+  const claudeOn = useClaudeSettings((s) => s.enabled);
+  // Questions about lines in Local changes show there, the others in the pull request's own diffs.
   const asks = useMemo(
-    () => (claude ? allAsks(claude).filter((a) => a.request.kind === 'lines' && a.request.target?.path === file.path && !claude.hiddenMarkers.includes(a.id)) : []),
-    [claude, file.path],
+    () =>
+      claude
+        ? allAsks(claude).filter((a) => a.request.kind === 'lines' && a.request.target?.path === file.path && !!a.request.target.local === local && !claude.hiddenMarkers.includes(a.id))
+        : [],
+    [claude, file.path, local],
   );
   const [selection, setSelection] = useState<SelectedLineRange | null>(null);
   // Read by the "+" handler, so the options (and with them the whole diff) don't change on every line of a drag.
@@ -118,8 +124,8 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
     const side: DiffSide = selection.side === 'deletions' ? 'LEFT' : 'RIGHT';
     const startLine = Math.min(selection.start, selection.end);
     const endLine = Math.max(selection.start, selection.end);
-    setViewContext(key, { kind: 'lines', target: { path: file.path, side, startLine, endLine } });
-  }, [key, file.path, selection]);
+    setViewContext(key, { kind: 'lines', target: { path: file.path, side, startLine, endLine, ...(local ? { local: true } : {}) } });
+  }, [key, file.path, selection, local]);
   /** A click in the code (not the line-number gutter) clears the line selection, and with it the "+". */
   // In a file tab, a search result's line is selected and scrolled to.
   const body = useRef<HTMLDivElement>(null);
@@ -152,13 +158,13 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
     }
     for (const t of asks) {
       const target = t.request.target!;
-      if (fullFile || placeable(target.side, target.endLine)) annotations.push({ side: toPierreSide(target.side), lineNumber: target.endLine, metadata: { kind: 'ask', ask: t } });
+      if (fullFile || local || placeable(target.side, target.endLine)) annotations.push({ side: toPierreSide(target.side), lineNumber: target.endLine, metadata: { kind: 'ask', ask: t } });
     }
     if (ui.composer && ui.composer.path === file.path) {
       annotations.push({ side: toPierreSide(ui.composer.side), lineNumber: ui.composer.endLine, metadata: { kind: 'composer', target: ui.composer } });
     }
     return { annotations, outside };
-  }, [threads, drafts, asks, ui.composer, file.path, placeable, fullFile]);
+  }, [threads, drafts, asks, ui.composer, file.path, placeable, fullFile, local]);
 
   const startComment = useCallback(
     (range: SelectedLineRange) => {
@@ -166,13 +172,33 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
       const a = Math.min(range.start, range.end);
       const b = Math.max(range.start, range.end);
       if (!placeable(side, a) || !placeable(side, b)) {
-        setNotice('GitHub only accepts comments on lines shown in the diff (changed lines and 3 lines of context).');
+        // GitHub can't take a comment here: with Claude on, "+" asks it about the lines instead.
+        if (claudeOn) {
+          setNotice(null);
+          requestComposer(key, { path: file.path, side, startLine: a, endLine: b, askOnly: true, ...(local ? { local: true } : {}) });
+          return;
+        }
+        setNotice(local ? 'These lines aren’t on GitHub yet, so they can’t take a review comment.' : 'GitHub only accepts comments on lines shown in the diff (changed lines and 3 lines of context).');
         return;
       }
       setNotice(null);
       requestComposer(key, { path: file.path, side, startLine: a, endLine: b });
     },
-    [key, file.path, placeable],
+    [key, file.path, placeable, claudeOn, local],
+  );
+
+  // On lines GitHub can't take a comment on, "+" asks Claude: it's drawn in the link colour there. Pierre moves one "+" to
+  // the line you point at (or keeps it on the lines you selected), so the line it's on sets an attribute here, whose
+  // variable colours it (see diffAppearanceCSS).
+  const markAskOnly = useCallback(
+    ({ lineNumber, annotationSide }: OnDiffLineEnterLeaveProps) => {
+      const current = selectionRef.current;
+      const inSelection = current && current.side === annotationSide && lineNumber >= Math.min(current.start, current.end) && lineNumber <= Math.max(current.start, current.end);
+      const [a, b] = inSelection ? [current.start, current.end] : [lineNumber, lineNumber];
+      const side: DiffSide = annotationSide === 'deletions' ? 'LEFT' : 'RIGHT';
+      body.current?.toggleAttribute('data-ask-only', claudeOn && !(placeable(side, a) && placeable(side, b)));
+    },
+    [claudeOn, placeable],
   );
 
   const loadDiffFiles = useCallback(
@@ -209,6 +235,7 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
       ...appearance,
       disableFileHeader: true,
       enableGutterUtility: true,
+      onLineEnter: markAskOnly,
       onGutterUtilityClick: (range: SelectedLineRange) => {
         const current = selectionRef.current;
         if (current && current.side === range.side && range.start >= Math.min(current.start, current.end) && range.start <= Math.max(current.start, current.end)) {
@@ -229,13 +256,13 @@ const DiffBody = memo(function DiffBody({ snapshot, file, fullFile }: DiffBodyPr
       collapsedContextThreshold: 3,
       overflow: wordWrap ? ('wrap' as const) : ('scroll' as const),
     }),
-    [ui.layout, appearance, startComment, loadDiffFiles, fullFile, wordWrap],
+    [ui.layout, appearance, startComment, markAskOnly, loadDiffFiles, fullFile, wordWrap],
   );
 
   if (loading && !data) return <div className="px-4 py-3"><Spinner label="Loading diff…" /></div>;
   if (error) return <div className="px-4 py-3 text-del">{error}</div>;
   return (
-    <div ref={body} data-diff-path={file.path} onClick={clearSelectionOnCodeClick}>
+    <div ref={body} data-diff-path={file.path} onClick={clearSelectionOnCodeClick} className="data-ask-only:[--ask-utility:var(--c-link)]">
       {outside.length > 0 && (
         <div className="flex flex-col gap-2 px-3 py-2.5 bg-inset border-b border-line">
           <div className="text-[11.5px] text-muted">Comments not on a line shown in this diff</div>

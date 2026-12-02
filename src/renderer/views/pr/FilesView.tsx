@@ -2,7 +2,7 @@ import { File as PierreFile } from '@pierre/diffs/react';
 import type { SelectedLineRange } from '@pierre/diffs';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
-import type { PrPreview, PrSnapshot } from '../../../shared/model';
+import { LOCAL_CHANGES, type PrPreview, type PrSnapshot } from '../../../shared/model';
 import { Button, cx, Icon, Kbd, PanelTitle, Segmented, Skeleton, Spinner } from '../../components/ui';
 import { SHORTCUTS, useReviewKeys } from './useReviewKeys';
 import { commentedPaths, FileSection, FullFileDiff, strayThreads, threadsForFile } from '../../diff/FileSection';
@@ -354,14 +354,43 @@ function Content({ snapshot, active }: { snapshot: PrSnapshot; active: boolean }
   );
 }
 
+/** Expand all and Collapse all, in the header of the Files and Search panels. */
+function FoldButtons({ expandTitle, collapseTitle, onExpand, onCollapse }: { expandTitle: string; collapseTitle: string; onExpand(): void; onCollapse(): void }) {
+  const button = 'grid place-items-center w-7 h-7 rounded-md text-muted hover:text-fg hover:bg-raised cursor-pointer';
+  return (
+    <>
+      <button type="button" aria-label="Expand all" title={expandTitle} onClick={onExpand} className={button}>
+        <Octicon name="maximize" size={14} />
+      </button>
+      <button type="button" aria-label="Collapse all" title={collapseTitle} onClick={onCollapse} className={button}>
+        <Octicon name="minimize" size={14} />
+      </button>
+    </>
+  );
+}
+
 /** The left sidebar: the file tree, or Find in files (⌘⇧F), chosen in the strip of icons beside it. Both stay mounted, so each keeps its state. */
 function Sidebar({ snapshot }: { snapshot: PrSnapshot }) {
   const key = snapshot.key;
-  const sidebar = usePrUi(key).sidebar;
+  const ui = usePrUi(key);
+  const sidebar = ui.sidebar;
+  const foldSearch = (open: boolean) => updateUi(key, (u) => ({ searchFold: { open, seq: (u.searchFold?.seq ?? 0) + 1 } }));
   return (
     // data-sidebar: clicks in here keep the thread you've selected (going to another is a click here too).
     <div data-sidebar className="h-full flex flex-col bg-side">
-      <PanelTitle title={sidebar === 'search' ? 'Search' : 'Files'} />
+      <PanelTitle title={sidebar === 'search' ? 'Search' : 'Files'}>
+        {sidebar === 'files' ? (
+          <FoldButtons
+            // In All files, all the folders would list the whole repository: the ones with changes open, as the tree starts.
+            expandTitle={ui.tree === 'all' ? 'Expand the folders with changes' : 'Expand all folders'}
+            collapseTitle="Collapse all folders"
+            onExpand={() => updateUi(key, { folders: {}, foldAll: 'open' })}
+            onCollapse={() => updateUi(key, { folders: {}, foldAll: 'closed' })}
+          />
+        ) : (
+          ui.search.pattern !== '' && <FoldButtons expandTitle="Expand all results" collapseTitle="Collapse all results" onExpand={() => foldSearch(true)} onCollapse={() => foldSearch(false)} />
+        )}
+      </PanelTitle>
       <div className={cx('flex-1 min-h-0', sidebar !== 'files' && 'hidden')}>
         <FileTree snapshot={snapshot} />
       </div>
@@ -473,7 +502,7 @@ export function FilesView({ pr, snapshot, active = true }: { pr: PrPreview; snap
   const commits = !overview && ui.sidebar === 'commits';
   const covered = overview || commits;
   const root = useRef<HTMLDivElement>(null);
-  useTextSelectionContext(key, root, active);
+  useTextSelectionContext(key, root, active, snapshot?.compare?.from === LOCAL_CHANGES);
   // Beside the Overview its details, beside the files the comments or Claude, beside the commits nothing. The details
   // are their own panel (narrower by default), so each keeps its own width.
   const showDetails = overview && ui.showDetails;

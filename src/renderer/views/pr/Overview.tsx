@@ -291,11 +291,11 @@ export function Overview({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnapshot
               </label>
               <textarea
                 id="pr-comment"
-                rows={comment.includes('\n') ? 4 : 2}
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
                 placeholder="Comment on the PR…"
-                className="resize-y px-3 py-2 rounded-lg bg-side border border-line-2 focus:border-accent outline-none"
+                // Grows with what's typed, wrapped lines too, up to about 5 lines; then it scrolls.
+                className="resize-none field-sizing-content min-h-[calc(2lh_+_18px)] max-h-[calc(5lh_+_18px)] px-3 py-2 rounded-lg bg-side border border-line-2 focus:border-accent outline-none"
               />
               {error && <div className="text-del text-[12px]">{error}</div>}
               <div className="flex justify-end gap-2">

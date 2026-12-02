@@ -16,14 +16,16 @@ describe('buildConversation', () => {
       result('t1', 'file contents'),
       tool('t2', 'mcp__pr-review__add_draft', { path: 'src/a.ts', line: 5 }),
       result('t2', 'Added draft d-42 on src/a.ts:5. The user will review it in PR Review.'),
+      tool('t3', 'mcp__pr-review__add_reply', { thread: 'PRRT_1', body: 'Fixed.' }),
+      result('t3', 'Added reply r-7 to thread PRRT_1. It goes out in the thread when the user submits the review in PR Review.'),
       say('No: a null gets through.', 'end_turn'),
     ]);
     expect(ex).toMatchObject({
       asked: 'app',
       request: { kind: 'lines', prompt: 'Is this safe?', target: { path: 'src/a.ts', side: 'RIGHT', startLine: 3, endLine: 5 } },
       reply: 'No: a null gets through.',
-      activity: ['Read src/a.ts', 'Added a draft on src/a.ts:5'],
-      draftIds: ['d-42'],
+      activity: ['Read src/a.ts', 'Added a draft on src/a.ts:5', 'Drafted a reply in a review thread'],
+      draftIds: ['d-42', 'r-7'],
       done: true,
       at: '2026-11-26T08:00:00Z',
     });

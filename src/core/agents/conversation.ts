@@ -51,7 +51,7 @@ function promptText(message: unknown): string | null {
     .trim();
 }
 
-/** The drafts an add_draft result reports ("Added draft <id> on <path>:<line>…"). */
+/** The drafts an add_draft or add_reply result reports ("Added draft <id> on <path>:<line>…", "Added reply <id> to thread …"). */
 function addedDrafts(message: unknown): string[] {
   const content = (message as { content?: unknown } | null)?.content;
   if (!Array.isArray(content)) return [];
@@ -59,8 +59,8 @@ function addedDrafts(message: unknown): string[] {
   for (const block of content as Block[]) {
     if (block.type !== 'tool_result') continue;
     const text = typeof block.content === 'string' ? block.content : Array.isArray(block.content) ? (block.content as Block[]).map((b) => (typeof b.text === 'string' ? b.text : '')).join('') : '';
-    const m = /^Added draft (\S+) on /.exec(text);
-    if (m) ids.push(m[1]!);
+    const m = /^Added (?:draft (\S+) on|reply (\S+) to thread) /.exec(text);
+    if (m) ids.push((m[1] ?? m[2])!);
   }
   return ids;
 }

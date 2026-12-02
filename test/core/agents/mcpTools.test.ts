@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { describe, expect, it } from 'vitest';
 import { ranges, registerReviewTools } from '../../../src/core/agents/mcpTools';
 import type { AgentDraftInput, ReviewBridge } from '../../../src/core/agents/reviewBridge';
-import type { CodeSearchQuery, Draft, DraftOrigin, FileDiffModel, PrSnapshot, RevealTarget } from '../../../src/shared/model';
+import type { CodeSearchQuery, Draft, DraftOrigin, FileDiffModel, PrSnapshot, ReplyDraft, ResolveDraft, RevealTarget } from '../../../src/shared/model';
 
 const draft = (id: string, origin?: DraftOrigin): Draft => ({
   id,
@@ -23,6 +23,8 @@ function fakeBridge() {
   // 'mine': yours (written, or an agent's that you edited, which drops its origin); 'claude': an agent's, untouched.
   const drafts: Draft[] = [draft('mine'), draft('claude', { agent: 'Claude' })];
   const added: { input: AgentDraftInput; origin: DraftOrigin }[] = [];
+  const replyDrafts: ReplyDraft[] = [{ id: 'reply-mine', threadId: 'thread-1', body: 'my reply', createdAt: '2026-01-01T00:00:00Z' }];
+  const resolveDrafts: ResolveDraft[] = [];
   const viewed: { paths: string[]; viewed: boolean }[] = [];
   const reveals: RevealTarget[] = [];
   const searches: CodeSearchQuery[] = [];
@@ -33,6 +35,8 @@ function fakeBridge() {
     files: [{ path: 'src/a.ts' }, { path: 'db/orders.kusto' }, { path: 'refused/x.kusto' }],
     threads: [{ id: 'thread-1', path: 'src/a.ts' }],
     drafts,
+    replyDrafts,
+    resolveDrafts,
   } as unknown as PrSnapshot;
   const diff: FileDiffModel = { path: 'src/a.ts', oldPath: 'src/a.ts', change: 'modified', patch: '@@', binary: false, commentable: { RIGHT: [1, 2, 3, 4, 5, 9], LEFT: [2] } };
   const bridge: ReviewBridge = {
@@ -47,6 +51,16 @@ function fakeBridge() {
       return draft('new');
     },
     updateDraft: async (_pr, id) => draft(id),
+    addReply: async (_pr, threadId, body, origin) => {
+      if (threadId !== 'thread-1') throw new Error(`There is no review thread ${threadId} in this pull request. get_pr lists them.`);
+      const reply = { id: `reply-${replyDrafts.length}`, threadId, body, createdAt: '2026-01-02T00:00:00Z', origin };
+      replyDrafts.push(reply);
+      return reply;
+    },
+    resolveThread: async (_pr, threadId, resolve, origin) => {
+      resolveDrafts.splice(0, resolveDrafts.length, ...resolveDrafts.filter((m) => m.threadId !== threadId));
+      if (resolve) resolveDrafts.push({ threadId, createdAt: '2026-01-02T00:00:00Z', origin });
+    },
     deleteDraft: async (_pr, id) => {
       drafts.splice(
         drafts.findIndex((d) => d.id === id),
@@ -65,7 +79,7 @@ function fakeBridge() {
     allFiles: async () => ['src/a.ts', 'db/orders.kusto', 'README.md'],
     reveal: (_pr, target) => void reveals.push(target),
   };
-  return { bridge, added, drafts, viewed, reveals, searches };
+  return { bridge, added, drafts, replyDrafts, resolveDrafts, viewed, reveals, searches };
 }
 
 async function connect(bridge: ReviewBridge) {
@@ -89,12 +103,14 @@ describe('PR Review MCP tools', () => {
     const { client } = await connect(fakeBridge().bridge);
     expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
       'add_draft',
+      'add_reply',
       'delete_draft',
       'get_file_diff',
       'get_pr',
       'list_drafts',
       'list_open_prs',
       'offer_choices',
+      'resolve_thread',
       'search_code',
       'set_viewed',
       'show_in_app',
@@ -205,13 +221,37 @@ describe('PR Review MCP tools', () => {
     expect(drafts.map((d) => d.id)).toEqual(['mine']);
   });
 
-  it('list_drafts says who wrote each draft', async () => {
-    const { call } = await connect(fakeBridge().bridge);
-    const list = JSON.parse((await call('list_drafts', { pr })).text) as { id: string; by: string }[];
-    expect(list.map((d) => [d.id, d.by])).toEqual([
+  it('list_drafts says who wrote each draft comment and reply, and lists the threads to resolve', async () => {
+    const { bridge } = fakeBridge();
+    const { call } = await connect(bridge);
+    await call('resolve_thread', { pr, thread: 'thread-1' });
+    const list = JSON.parse((await call('list_drafts', { pr })).text) as { comments: { id: string; by: string }[]; replies: { id: string; thread: string; by: string }[]; resolve: { thread: string; by: string }[] };
+    expect(list.comments.map((d) => [d.id, d.by])).toEqual([
       ['mine', 'user'],
       ['claude', 'Claude'],
     ]);
+    expect(list.replies.map((r) => [r.id, r.thread, r.by])).toEqual([['reply-mine', 'thread-1', 'user']]);
+    expect(list.resolve).toEqual([{ thread: 'thread-1', by: 'Claude' }]);
+  });
+
+  it('add_reply drafts a reply in the thread, with the caller as its origin; an agent may change its own reply, not yours', async () => {
+    const { bridge, replyDrafts } = fakeBridge();
+    const { call } = await connect(bridge);
+    const added = await call('add_reply', { pr, thread: 'thread-1', body: 'Fixed in abc123.' });
+    expect(added).toEqual({ isError: false, text: 'Added reply reply-1 to thread thread-1. It goes out in the thread when the user submits the review in PR Review.' });
+    expect(replyDrafts.at(-1)).toMatchObject({ threadId: 'thread-1', body: 'Fixed in abc123.', origin: { agent: 'Claude' } });
+    expect((await call('add_reply', { pr, thread: 'nope', body: 'x' })).text).toContain('There is no review thread nope');
+    expect((await call('update_draft', { pr, id: 'reply-1', body: 'y' })).isError).toBe(false);
+    expect(await call('update_draft', { pr, id: 'reply-mine', body: 'y' })).toEqual({ isError: true, text: "That draft is the user's (they wrote or edited it); an agent can't change it." });
+  });
+
+  it('resolve_thread marks a thread to resolve when the review is submitted, and takes the mark back', async () => {
+    const { bridge, resolveDrafts } = fakeBridge();
+    const { call } = await connect(bridge);
+    expect(await call('resolve_thread', { pr, thread: 'thread-1' })).toEqual({ isError: false, text: 'Thread thread-1 will be resolved when the user submits the review in PR Review.' });
+    expect(resolveDrafts).toMatchObject([{ threadId: 'thread-1', origin: { agent: 'Claude' } }]);
+    expect((await call('resolve_thread', { pr, thread: 'thread-1', resolve: false })).text).toBe("Thread thread-1 won't be resolved when the review is submitted.");
+    expect(resolveDrafts).toEqual([]);
   });
 });
 

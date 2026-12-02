@@ -58,17 +58,37 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
   const root = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => writeUnsent(storeKey, body === (target.body ?? '') ? null : body), [storeKey, body, target.body]);
+  // autoFocus only works on a line that already has comments: on any other, the diff gives the editor its place a frame
+  // or two later, and until then it can't take the focus. So try again for a few frames, unless you've gone on to
+  // something else since it opened.
+  useEffect(() => {
+    const before = document.activeElement;
+    let frame = 0;
+    let tries = 0;
+    const focus = () => {
+      const el = box.current;
+      const active = document.activeElement;
+      if (!el || active === el || (active !== before && active !== document.body)) return;
+      el.focus();
+      if (document.activeElement !== el && ++tries < 10) frame = requestAnimationFrame(focus);
+    };
+    frame = requestAnimationFrame(focus);
+    return () => cancelAnimationFrame(frame);
+  }, []);
   // When something tries to close or replace this editor, bring it (and the question) into view.
   useEffect(() => {
     if (prompt) root.current?.scrollIntoView({ block: 'nearest' });
   }, [prompt]);
   const isDraftEdit = target.draftId !== undefined;
   const claudeOn = useClaudeSettings((s) => s.enabled);
-  // Comment, or ask Claude about these lines; typing "/ask " or "/claude " at the start switches to asking.
+  // Comment, or ask Claude about these lines; typing "/ask " or "/claude " at the start switches to asking. On lines
+  // GitHub can't take a comment on, it only asks.
+  const askOnly = target.askOnly === true;
+  const canChoose = claudeOn && !isDraftEdit && !askOnly;
   const [mode, setMode] = useState<'comment' | 'ask'>('comment');
-  const asking = mode === 'ask' && claudeOn && !isDraftEdit;
+  const asking = askOnly || (mode === 'ask' && canChoose);
   const onText = (text: string) => {
-    const asked = claudeOn && !isDraftEdit ? askPrefix(text) : null;
+    const asked = canChoose ? askPrefix(text) : null;
     if (asked !== null && /^\s*\/(ask|claude)\s/i.test(text)) {
       setMode('ask');
       setBody(asked);
@@ -76,7 +96,7 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
   };
   const ask = async () => {
     if (!body.trim()) return;
-    await askClaude(snapshot.key, { kind: 'lines', prompt: body, target: { path: target.path, side: target.side, startLine: target.startLine, endLine: target.endLine } }, false);
+    await askClaude(snapshot.key, { kind: 'lines', prompt: body, target: { path: target.path, side: target.side, startLine: target.startLine, endLine: target.endLine, ...(target.local ? { local: true } : {}) } }, false);
     finish();
   };
   const send = () => void (asking ? ask() : save());
@@ -108,14 +128,19 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
     }
   };
   const range = target.startLine === target.endLine ? `line ${target.endLine}` : `lines ${target.startLine}–${target.endLine}`;
+  const hint = askOnly
+    ? `⌘⏎ sends it to Claude. GitHub can’t take a comment on ${target.startLine === target.endLine ? 'this line' : 'these lines'}.`
+    : asking
+      ? '⌘⏎ sends it to Claude; a comment it writes goes into your review here'
+      : `⌘⏎ or “${isDraftEdit ? 'Save draft' : 'Add review comment'}” puts it in your review`;
   return (
     <div ref={root} className="max-w-[680px] rounded-[9px] bg-raised border border-accent overflow-hidden font-sans text-comment">
-      <div className={cx('flex items-center gap-2 px-3 border-b border-line-2 text-muted text-[12px]', claudeOn && !isDraftEdit ? 'py-1.5' : 'py-2')}>
+      <div className={cx('flex items-center gap-2 px-3 border-b border-line-2 text-muted text-[12px]', canChoose ? 'py-1.5' : 'py-2')}>
         <span className="flex-1">
           {asking ? 'Ask about' : 'New comment on'} {target.side === 'LEFT' ? 'old ' : ''}
           {range}
         </span>
-        {claudeOn && !isDraftEdit && (
+        {canChoose && (
           <Segmented<'comment' | 'ask'>
             label="Comment or ask"
             size="sm"
@@ -132,7 +157,6 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
         <textarea
           ref={box}
           autoFocus
-          rows={4}
           value={body}
           onChange={(e) => onText(e.target.value)}
           onKeyDown={(e) => {
@@ -145,14 +169,15 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
           placeholder={
             asking
               ? `Ask Claude about these lines, e.g. “Does this break our guidelines? If so, write a comment here.”`
-              : `Leave a comment (Markdown, \`\`\`suggestion blocks supported)${claudeOn && !isDraftEdit ? '; start with /ask to ask instead' : ''}`
+              : `Leave a comment (Markdown, \`\`\`suggestion blocks supported)${canChoose ? '; start with /ask to ask instead' : ''}`
           }
-          className="resize-y px-2.5 py-2 rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
+          // Grows with what's typed, wrapped lines too, from 4 lines up to 14; then it scrolls.
+          className="resize-none field-sizing-content min-h-[calc(4lh_+_18px)] max-h-[calc(14lh_+_18px)] px-2.5 py-2 rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
         />
         {error && <div className="text-del text-[12px]">{error}</div>}
         {prompt ? (
           <div role="alertdialog" aria-label="Unsaved comment" className="flex flex-wrap items-center gap-2 px-3 py-2 -mx-3 -mb-3 bg-warn-bg border-t border-warn-line">
-            <span className="text-warn text-[12.5px] font-semibold">{isDraftEdit ? 'Your changes to this draft aren’t saved.' : 'This comment isn’t in your review yet.'}</span>
+            <span className="text-warn text-[12.5px] font-semibold">{asking ? 'Your question isn’t sent to Claude yet.' : isDraftEdit ? 'Your changes to this draft aren’t saved.' : 'This comment isn’t in your review yet.'}</span>
             <span className="flex-1" />
             <Button
               size="sm"
@@ -167,16 +192,14 @@ export function Composer({ snapshot, target }: { snapshot: PrSnapshot; target: C
             <Button size="sm" variant="danger" onClick={finish}>
               {isDraftEdit ? 'Discard changes' : 'Discard'}
             </Button>
-            <Button size="sm" variant="primary" disabled={!body.trim()} onClick={() => void save()}>
-              {isDraftEdit ? 'Save draft' : 'Add review comment'}
+            <Button size="sm" variant="primary" disabled={!body.trim()} onClick={send}>
+              {asking ? 'Ask Claude' : isDraftEdit ? 'Save draft' : 'Add review comment'}
             </Button>
           </div>
         ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-[11.5px] text-muted">
-              {asking ? '⌘⏎ sends it to Claude; a comment it writes goes into your review here' : `⌘⏎ or “${isDraftEdit ? 'Save draft' : 'Add review comment'}” puts it in your review`}
-            </span>
-            <span className="flex-1" />
+          // Right-aligned, so in an editor too narrow for the hint beside them, the buttons wrap under it.
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <span className="mr-auto text-[11.5px] text-muted">{hint}</span>
             <Button size="sm" variant="ghost" onClick={finish}>
               Discard
             </Button>

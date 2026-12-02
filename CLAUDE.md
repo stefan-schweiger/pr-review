@@ -67,7 +67,7 @@ A change is done when `npm run typecheck` and `npm test` pass. Run `npm run e2e`
 
 ## Running the app from scripts and tests
 
-- Automated runs always set `PR_REVIEW_HIDDEN_WINDOWS=1`, which keeps windows off screen. Also set `PR_REVIEW_USER_DATA=<temp dir>` for a separate profile, which also stops the run from claiming `prreview://` links.
+- Automated runs always set `PR_REVIEW_HIDDEN_WINDOWS=1` (the e2e test does), which keeps windows off screen, the app out of the Dock and in the background on macOS (so it doesn't take your keyboard), and skips notifications. Also set `PR_REVIEW_USER_DATA=<temp dir>` for a separate profile, which also stops the run from claiming `prreview://` links.
 - `PR_REVIEW_API=<url>` and `PR_REVIEW_TOKEN=<token>` point the app at a mock GitHub, as the e2e test does. `PR_REVIEW_VERSION` pretends to be another version for the update check.
 - A Playwright script outside `e2e/` has to sit inside the repo to resolve `@playwright/test`: build, copy it into `out/`, run it with `node`, then delete it.
 - Tests must not open real terminals, browsers or iTerm2 windows.

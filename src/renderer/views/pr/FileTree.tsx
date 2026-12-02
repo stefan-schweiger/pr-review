@@ -106,8 +106,11 @@ export function FileTree({ snapshot }: { snapshot: PrSnapshot }) {
   const ui = usePrUi(key);
   const prefs = usePrefs();
   const [filter, setFilter] = useState('');
-  /** Folders the user opened or closed by hand; the rest follow the default (see `open` below). */
-  const [dirOverrides, setDirOverrides] = useState<Record<string, boolean>>({});
+  /** Folders the user opened or closed by hand; the rest follow Expand all or Collapse all, or the default (see `open` below). */
+  const dirOverrides = ui.folders;
+  const setDirOverrides = (change: (o: Record<string, boolean>) => Record<string, boolean>) => updateUi(key, (u) => ({ folders: change(u.folders) }));
+  // Expand all only applies to the changed files: in All files it would list the whole repository.
+  const foldAll = ui.foldAll === 'open' && ui.tree === 'all' ? null : ui.foldAll;
   const allPaths = useAllFiles(snapshot, ui.tree === 'all');
   const entries = useMemo(() => new Map(snapshot.files.map((f) => [f.path, f])), [snapshot.files]);
   const activeTab = ui.contentTabs.find((t) => t.id === ui.activeContent);
@@ -140,7 +143,7 @@ export function FileTree({ snapshot }: { snapshot: PrSnapshot }) {
         }
         const changed = [...changedPaths].filter((p) => p.startsWith(`${cur.path}/`));
         // All files: only folders with changes start open, so the PR's files stay easy to find.
-        const open = q !== '' || (dirOverrides[cur.path] ?? (ui.tree === 'changed' || changed.length > 0));
+        const open = q !== '' || (dirOverrides[cur.path] ?? (foldAll ? foldAll === 'open' : ui.tree === 'changed' || changed.length > 0));
         out.push({ kind: 'dir', path: cur.path, label, depth, anc, open, changed });
         if (open) walk(cur, [...anc, cur.path]);
       }
@@ -158,7 +161,7 @@ export function FileTree({ snapshot }: { snapshot: PrSnapshot }) {
     };
     walk(buildTree(paths), []);
     return out;
-  }, [ui.tree, paths, strayPaths, snapshot, q, dirOverrides, entries, ui.openComments, prefs.hideResolved]);
+  }, [ui.tree, paths, strayPaths, snapshot, q, dirOverrides, foldAll, entries, ui.openComments, prefs.hideResolved]);
 
   // Switching between Changed and All files keeps the open file in view: its folders open and it scrolls into the
   // middle. If it isn't listed (an unchanged file, going to Changed), the closest listed file is shown and flashed.

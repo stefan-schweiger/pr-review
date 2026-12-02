@@ -2,7 +2,8 @@ import type { PrSnapshot } from '../../shared/model';
 import type { ContextMenuItem } from '../../shared/ipc';
 import { api, errorText } from '../api';
 import { setSessionError } from '../state/sessions';
-import { openFileTab } from '../state/ui';
+import { useClaudeSettings } from '../state/claude';
+import { askAboutFile, openFileTab } from '../state/ui';
 import { fileActions, runQuickAction } from '../state/quickActions';
 
 /** GitHub's anchor for a file on a pull request's "Files changed" page: "diff-" and the SHA-256 of its path. */
@@ -11,11 +12,16 @@ async function diffAnchor(path: string): Promise<string> {
   return `diff-${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** The actions on a file (its ⋯ button, a right-click in the tree, the file tab's menu); `whole` adds "Show Whole File". */
+/**
+ * The actions on a file (its ⋯ button, a right-click in the tree, the file tab's menu); `whole` adds "Show Whole File",
+ * and with Claude on there's "Ask Claude" about it.
+ */
 export function fileMenuItems(snapshot: PrSnapshot, path: string, { whole = true } = {}): ContextMenuItem[] {
   const deleted = snapshot.files.find((f) => f.path === path)?.change === 'deleted';
+  const claudeOn = useClaudeSettings.getState().enabled;
   return [
     ...(whole ? [{ id: 'file:whole', label: 'Show Whole File' }, 'separator' as const] : []),
+    ...(claudeOn ? [{ id: 'file:ask', label: 'Ask Claude' }, 'separator' as const] : []),
     { id: 'file:editor', label: 'Open in Editor', enabled: !deleted },
     { id: 'file:github', label: 'View on GitHub' },
     { id: 'file:finder', label: 'Reveal in Finder', enabled: !deleted },
@@ -46,6 +52,7 @@ export async function runFileAction(snapshot: PrSnapshot, path: string, choice: 
   const { host, owner, repo, number } = snapshot.ref;
   try {
     if (choice === 'file:whole') openFileTab(snapshot.key, path, changed, false);
+    if (choice === 'file:ask') askAboutFile(snapshot.key, path);
     if (choice === 'file:editor') await api.openInEditor(snapshot.key, path, 1);
     if (choice === 'file:finder') await api.showInFinder(snapshot.key, path);
     if (choice === 'file:copy') await navigator.clipboard.writeText(path);

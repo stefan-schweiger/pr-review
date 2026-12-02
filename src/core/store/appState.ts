@@ -175,6 +175,11 @@ export class AppState {
     return join(this.dir, 'drafts', `${safeName(prKey)}.json`);
   }
 
+  /** Replies and threads to resolve that wait for the review (ThreadDraftStore). */
+  threadDraftsFile(prKey: string): string {
+    return join(this.dir, 'drafts', `${safeName(prKey)}.threads.json`);
+  }
+
   summaryFile(prKey: string): string {
     return join(this.dir, 'drafts', `${safeName(prKey)}.summary.json`);
   }

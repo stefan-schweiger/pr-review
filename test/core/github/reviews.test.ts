@@ -6,21 +6,24 @@ import type { GitHubClient } from '../../../src/core/github/client';
 import { setResolved, setViewed, submitReview, threadInput, transientGitHubError } from '../../../src/core/github/reviews';
 import { GitHubError } from '../../../src/core/github/client';
 import { normalizeQuery } from '../../../src/core/github/search';
-import { DraftStore } from '../../../src/core/store/drafts';
+import { DraftStore, ThreadDraftStore } from '../../../src/core/store/drafts';
 import type { Draft } from '../../../src/shared/model';
 import { getQualifier, setQualifier, setState } from '../../../src/shared/query';
 import { buildPrompt, parsePlacements } from '../../../src/core/ai/batch';
 
 const dir = mkdtempSync(join(tmpdir(), 'prr-reviews-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+const threadDrafts = new ThreadDraftStore((k) => join(dir, `${k}.threads.json`));
 
-function fakeClient(opts: { failThreadAt?: number } = {}) {
+function fakeClient(opts: { failThreadAt?: number; refuseResolve?: string } = {}) {
   const calls: { query: string; vars: Record<string, unknown> }[] = [];
   let threads = 0;
   const client = {
     async graphql<T>(query: string, vars: Record<string, unknown> = {}): Promise<T> {
       calls.push({ query, vars });
       if (query.includes('addPullRequestReview(')) return { addPullRequestReview: { pullRequestReview: { id: 'R_new' } } } as T;
+      if (query.includes('addPullRequestReviewThreadReply(')) return { addPullRequestReviewThreadReply: { comment: { id: `C_${String(vars.threadId)}` } } } as T;
+      if (query.includes('resolveReviewThread(') && opts.refuseResolve === vars.threadId) throw new Error('Resource not accessible');
       if (query.includes('addPullRequestReviewThread(')) {
         threads++;
         if (opts.failThreadAt === threads) throw new Error('secondary rate limit');
@@ -49,7 +52,7 @@ describe('submitReview', () => {
     const drafts = new DraftStore((k) => join(dir, `${k}.json`));
     await drafts.saveAll('pr1', [draft('a'), draft('b', { startLine: 8 })]);
     const { client, calls } = fakeClient();
-    await submitReview({ client, drafts, prKey: 'pr1', pullRequestId: 'PR_1', headOid: 'h1', pendingReviewId: null, event: 'APPROVE', body: 'LGTM', spacingMs: 0 });
+    await submitReview({ client, drafts, threadDrafts, prKey: 'pr1', pullRequestId: 'PR_1', headOid: 'h1', pendingReviewId: null, event: 'APPROVE', body: 'LGTM', spacingMs: 0 });
     expect(calls.map((c) => /mutation[^{]*\{\s*(\w+)/.exec(c.query)?.[1])).toEqual([
       'addPullRequestReview',
       'addPullRequestReviewThread',
@@ -66,13 +69,13 @@ describe('submitReview', () => {
     await drafts.saveAll('pr2', [draft('a'), draft('b'), draft('c')]);
     const first = fakeClient({ failThreadAt: 2 });
     await expect(
-      submitReview({ client: first.client, drafts, prKey: 'pr2', pullRequestId: 'PR_2', headOid: 'h1', pendingReviewId: 'R_web', event: 'COMMENT', body: '', spacingMs: 0 }),
+      submitReview({ client: first.client, drafts, threadDrafts, prKey: 'pr2', pullRequestId: 'PR_2', headOid: 'h1', pendingReviewId: 'R_web', event: 'COMMENT', body: '', spacingMs: 0 }),
     ).rejects.toThrow(/rate limit/);
     expect(first.calls.some((c) => c.query.includes('addPullRequestReview('))).toBe(false);
     expect((await drafts.list('pr2')).filter((d) => d.postedThreadId).map((d) => d.id)).toEqual(['a']);
 
     const second = fakeClient();
-    await submitReview({ client: second.client, drafts, prKey: 'pr2', pullRequestId: 'PR_2', headOid: 'h1', pendingReviewId: 'R_web', event: 'COMMENT', body: '', spacingMs: 0 });
+    await submitReview({ client: second.client, drafts, threadDrafts, prKey: 'pr2', pullRequestId: 'PR_2', headOid: 'h1', pendingReviewId: 'R_web', event: 'COMMENT', body: '', spacingMs: 0 });
     const posted = second.calls.filter((c) => c.query.includes('addPullRequestReviewThread(')).map((c) => c.vars.body);
     expect(posted).toEqual(['comment b', 'comment c']);
   });
@@ -81,9 +84,43 @@ describe('submitReview', () => {
     const drafts = new DraftStore((k) => join(dir, `${k}.json`));
     await drafts.saveAll('pr3', [draft('own'), draft('claude', { origin: { agent: 'Claude' } })]);
     const { client, calls } = fakeClient();
-    await submitReview({ client, drafts, prKey: 'pr3', pullRequestId: 'PR_3', headOid: 'h1', pendingReviewId: 'R', event: 'COMMENT', body: '', spacingMs: 0 });
+    await submitReview({ client, drafts, threadDrafts, prKey: 'pr3', pullRequestId: 'PR_3', headOid: 'h1', pendingReviewId: 'R', event: 'COMMENT', body: '', spacingMs: 0 });
     expect(calls.filter((c) => c.query.includes('addPullRequestReviewThread(')).map((c) => c.vars.body)).toEqual(['comment own', 'comment claude']);
     expect(await drafts.list('pr3')).toEqual([]);
+  });
+
+  it('puts replies in the review, in their threads, and resolves the marked threads once it is submitted', async () => {
+    const drafts = new DraftStore((k) => join(dir, `${k}.json`));
+    await drafts.saveAll('pr4', [draft('a')]);
+    await threadDrafts.change('pr4', (t) => {
+      t.replies.push({ id: 'r1', threadId: 'PRRT_1', body: 'Fixed in abc123.', createdAt: '2026-01-01T00:00:00Z', origin: { agent: 'Claude' } });
+      t.resolve.push({ threadId: 'PRRT_1', createdAt: '2026-01-01T00:00:00Z', origin: { agent: 'Claude' } });
+    });
+    const { client, calls } = fakeClient();
+    await submitReview({ client, drafts, threadDrafts, prKey: 'pr4', pullRequestId: 'PR_4', headOid: 'h1', pendingReviewId: null, event: 'COMMENT', body: '', spacingMs: 0 });
+    expect(calls.map((c) => /mutation[^{]*\{\s*(\w+)/.exec(c.query)?.[1])).toEqual([
+      'addPullRequestReview',
+      'addPullRequestReviewThread',
+      'addPullRequestReviewThreadReply',
+      'submitPullRequestReview',
+      'resolveReviewThread',
+    ]);
+    expect(calls[2]?.vars).toEqual({ threadId: 'PRRT_1', body: 'Fixed in abc123.', reviewId: 'R_new' });
+    expect(calls[4]?.vars).toEqual({ threadId: 'PRRT_1' });
+    expect(await threadDrafts.read('pr4')).toEqual({ replies: [], resolve: [] });
+  });
+
+  it('with only threads to resolve, resolves them without an empty review, and says which GitHub refused', async () => {
+    const drafts = new DraftStore((k) => join(dir, `${k}.json`));
+    await threadDrafts.change('pr5', (t) => {
+      t.resolve.push({ threadId: 'PRRT_1', createdAt: '2026-01-01T00:00:00Z' }, { threadId: 'PRRT_2', createdAt: '2026-01-01T00:00:00Z' });
+    });
+    const { client, calls } = fakeClient({ refuseResolve: 'PRRT_2' });
+    await expect(submitReview({ client, drafts, threadDrafts, prKey: 'pr5', pullRequestId: 'PR_5', headOid: 'h1', pendingReviewId: null, event: 'COMMENT', body: '', spacingMs: 0 })).rejects.toThrow(
+      'GitHub didn’t resolve 1 conversation. Resolve it on the thread.',
+    );
+    expect(calls.map((c) => c.vars.threadId)).toEqual(['PRRT_1', 'PRRT_2']);
+    expect(calls.some((c) => c.query.includes('submitPullRequestReview('))).toBe(false);
   });
 
   it('file comments use subjectType FILE without a line', () => {

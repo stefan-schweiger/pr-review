@@ -33,6 +33,7 @@ import {
   type CodeSearchQuery,
   type CodeSearchResult,
   type CheckoutMode,
+  type ReplyDraft,
   LOCAL_CHANGES,
 } from '../shared/model';
 import { filterPaths, searchWorktree } from '../core/search/codeSearch';
@@ -94,11 +95,13 @@ import type { ReviewThreadNode } from '../core/github/queries';
 import * as reviews from '../core/github/reviews';
 import { remoteNameFor } from '../core/repos/registry';
 import type { AppState, ManualPlacement } from '../core/store/appState';
-import type { DraftStore } from '../core/store/drafts';
+import type { DraftStore, ThreadDraftStore } from '../core/store/drafts';
 
 export interface SessionDeps {
   appState: AppState;
   drafts: DraftStore;
+  /** Replies and threads to resolve that wait for the review. */
+  threadDrafts: ThreadDraftStore;
   client: GitHubClient;
   viewer: string;
   viewerAvatarUrl: string | null;
@@ -420,6 +423,7 @@ export class PrSession {
     const threads = this.applyAiCache(await this.anchorThreads(threadNodes, details, base, versions, role, io), details.headRefOid, role);
 
     const drafts = await this.reanchorDrafts(await this.deps.drafts.list(this.key), details, versions, io);
+    const threadDrafts = await this.deps.threadDrafts.read(this.key);
     const headAtCheckout = this.worktree ? await this.worktreeHead(this.worktree.path) : null;
     this.snapshot = {
       key: this.key,
@@ -442,6 +446,8 @@ export class PrSession {
       threads,
       conversation: conversation.items,
       drafts,
+      replyDrafts: threadDrafts.replies,
+      resolveDrafts: threadDrafts.resolve,
       versions,
       lastReviewedOid: viewerReviews.lastReviewedOid,
       pendingReview: viewerReviews.pending,
@@ -973,17 +979,72 @@ export class PrSession {
     await this.showDrafts();
   }
 
+  /** Deletes a draft comment, or a drafted reply (they're told apart by their id). */
   async deleteDraft(draftId: string): Promise<void> {
     await this.deps.drafts.remove(this.key, draftId);
+    await this.deps.threadDrafts.change(this.key, (t) => {
+      t.replies = t.replies.filter((r) => r.id !== draftId);
+    });
     await this.showDrafts();
   }
 
-  /** Puts the stored drafts into the snapshot. */
+  /** Puts the stored drafts, replies and threads to resolve into the snapshot. */
   private async showDrafts(): Promise<void> {
-    const drafts = await this.deps.drafts.list(this.key);
+    const [drafts, thread] = await Promise.all([this.deps.drafts.list(this.key), this.deps.threadDrafts.read(this.key)]);
     this.update((s) => {
       s.drafts = drafts;
+      s.replyDrafts = thread.replies;
+      s.resolveDrafts = thread.resolve;
     });
+  }
+
+  /** The review thread `id` of this pull request. */
+  private thread(id: string): ThreadView {
+    const thread = this.loaded().threads.find((t) => t.id === id);
+    if (!thread) throw new Error(`There is no review thread ${id} in this pull request. get_pr lists them.`);
+    return thread;
+  }
+
+  /** A reply to review thread `threadId` an agent wrote (add_reply): it goes out with your review, in the thread. */
+  async addAgentReply(threadId: string, body: string, origin: DraftOrigin): Promise<ReplyDraft> {
+    if (!this.thread(threadId).viewerCanReply) throw new Error(`The user can't reply on thread ${threadId}.`);
+    const reply: ReplyDraft = { id: randomUUID(), threadId, body, createdAt: new Date().toISOString(), origin };
+    await this.deps.threadDrafts.change(this.key, (t) => void t.replies.push(reply));
+    await this.showDrafts();
+    return reply;
+  }
+
+  /** Changes a drafted reply's text: an agent's keeps its origin (`agent`), your edit makes it yours. */
+  async updateReply(id: string, body: string, agent: boolean): Promise<ReplyDraft> {
+    let updated: ReplyDraft | undefined;
+    await this.deps.threadDrafts.change(this.key, (t) => {
+      t.replies = t.replies.map((r) => {
+        if (r.id !== id) return r;
+        const { origin, ...rest } = r;
+        updated = { ...rest, body, ...(agent && origin ? { origin } : {}) };
+        return updated;
+      });
+    });
+    if (!updated) throw new Error(`There is no draft reply ${id}.`);
+    await this.showDrafts();
+    return updated;
+  }
+
+  /**
+   * Marks review thread `threadId` to be resolved once your review is submitted, or (`resolve` false) takes that back.
+   * `origin`: the agent that asked for it.
+   */
+  async resolveOnSubmit(threadId: string, resolve: boolean, origin?: DraftOrigin): Promise<void> {
+    if (resolve) {
+      const thread = this.thread(threadId);
+      if (thread.isResolved) throw new Error(`Thread ${threadId} is already resolved.`);
+      if (!thread.viewerCanResolve) throw new Error(`The user can't resolve thread ${threadId}.`);
+    }
+    await this.deps.threadDrafts.change(this.key, (t) => {
+      t.resolve = t.resolve.filter((m) => m.threadId !== threadId);
+      if (resolve) t.resolve.push({ threadId, createdAt: new Date().toISOString(), ...(origin ? { origin } : {}) });
+    });
+    await this.showDrafts();
   }
 
   /** A draft an agent wrote (through the MCP server), on the current head; it goes out with your review. */
@@ -1007,20 +1068,24 @@ export class PrSession {
   }
 
   /** Changes the text of an agent's draft (an agent revising its own comment; it keeps its origin). */
-  async updateAgentDraft(id: string, body: string): Promise<Draft> {
+  async updateAgentDraft(id: string, body: string): Promise<Draft | ReplyDraft> {
     const draft = (await this.deps.drafts.list(this.key)).find((d) => d.id === id);
-    if (!draft) throw new Error(`There is no draft ${id}.`);
+    if (!draft) return this.updateReply(id, body, true);
     const next = { ...draft, body };
     await this.deps.drafts.save(this.key, next);
     await this.showDrafts();
     return next;
   }
 
+  /** Deletes several draft comments or drafted replies. */
   async deleteDrafts(ids: string[]): Promise<void> {
     await this.deps.drafts.saveAll(
       this.key,
       (await this.deps.drafts.list(this.key)).filter((d) => !ids.includes(d.id)),
     );
+    await this.deps.threadDrafts.change(this.key, (t) => {
+      t.replies = t.replies.filter((r) => !ids.includes(r.id));
+    });
     await this.showDrafts();
   }
 
@@ -1086,6 +1151,7 @@ export class PrSession {
     await reviews.submitReview({
       client: this.deps.client,
       drafts: this.deps.drafts,
+      threadDrafts: this.deps.threadDrafts,
       prKey: this.key,
       pullRequestId: snap.details.id,
       headOid: snap.details.headRefOid,

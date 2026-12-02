@@ -1,4 +1,4 @@
-import type { Draft } from '../../shared/model';
+import type { Draft, ReplyDraft, ResolveDraft } from '../../shared/model';
 import { readJson, writeJson } from './jsonStore';
 
 export class DraftStore {
@@ -37,5 +37,32 @@ export class DraftStore {
 
   async clear(prKey: string): Promise<void> {
     await writeJson(this.fileFor(prKey), []);
+  }
+}
+
+/** A pull request's replies and threads to resolve that wait for your review (see ReplyDraft, ResolveDraft). */
+export interface ThreadDrafts {
+  replies: ReplyDraft[];
+  resolve: ResolveDraft[];
+}
+
+/** Where ThreadDrafts are kept, one file per pull request beside its drafts. */
+export class ThreadDraftStore {
+  constructor(private readonly fileFor: (prKey: string) => string) {}
+
+  read(prKey: string): Promise<ThreadDrafts> {
+    return readJson<ThreadDrafts>(this.fileFor(prKey), { replies: [], resolve: [] });
+  }
+
+  /** Reads, changes (in place) and writes them back; returns them as written. */
+  async change(prKey: string, edit: (drafts: ThreadDrafts) => void): Promise<ThreadDrafts> {
+    const drafts = await this.read(prKey);
+    edit(drafts);
+    await writeJson(this.fileFor(prKey), drafts);
+    return drafts;
+  }
+
+  async clear(prKey: string): Promise<void> {
+    await writeJson(this.fileFor(prKey), { replies: [], resolve: [] });
   }
 }

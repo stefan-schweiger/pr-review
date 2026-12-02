@@ -37,6 +37,10 @@ export function describeTool(name: string, input: Record<string, unknown>): stri
       const line = input.start_line ? `${String(input.start_line)}–${String(input.line)}` : String(input.line);
       return `Added a draft on ${str(input.path)}:${line}`;
     }
+    case 'mcp__pr-review__add_reply':
+      return 'Drafted a reply in a review thread';
+    case 'mcp__pr-review__resolve_thread':
+      return input.resolve === false ? 'Took back resolving a review thread' : 'Marked a review thread to resolve';
     case 'mcp__pr-review__update_draft':
       return 'Changed a draft';
     case 'mcp__pr-review__delete_draft':

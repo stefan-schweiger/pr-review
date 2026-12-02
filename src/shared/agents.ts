@@ -102,6 +102,8 @@ export function askPrefix(text: string): string | null {
 export interface LineContext {
   code: string | null;
   threads: { author: string; body: string }[];
+  /** A thread ask: PR Review shows the thread as likely addressed (the code changed since its last comment). */
+  addressed?: boolean;
 }
 
 /**
@@ -124,7 +126,7 @@ export function requestLabel(request: AgentRequest, { fileName = false } = {}): 
     const s = request.selection;
     const where = s ? `:${columns(s)}` : '';
     const what = s ? ` · ${s.text.length > 40 ? `${s.text.slice(0, 39)}…` : s.text}` : '';
-    return `${path}:${lines}${where}${t.side === 'LEFT' ? ' (old)' : ''}${what}`;
+    return `${path}:${lines}${where}${t.side === 'LEFT' ? ' (old)' : ''}${t.local ? ' (local changes)' : ''}${what}`;
   }
   return 'Request';
 }
@@ -157,6 +159,8 @@ export function asks(view: ClaudeView): Ask[] {
 const CONTEXT = '--- PR Review context ---';
 /** How a line question's context names the text you selected on the line (read back by `readPrompt`). */
 const SELECTED = 'Selected on these lines: ';
+/** How a header says the lines are in Local changes (see `LineTarget.local`). */
+const LOCAL = ' in local changes';
 
 /**
  * The first line of every prompt PR Review sends: what it is about. The app reads it back from the session (see
@@ -169,13 +173,13 @@ export function promptHeader(request: AgentRequest): string {
   }
   if (request.kind === 'lines' && request.target) {
     const t = request.target;
-    return `PR Review · ${t.path}, ${t.side === 'LEFT' ? 'old' : 'new'} lines ${t.startLine}–${t.endLine}`;
+    return `PR Review · ${t.path}, ${t.side === 'LEFT' ? 'old' : 'new'} lines ${t.startLine}–${t.endLine}${t.local ? LOCAL : ''}`;
   }
   if (request.kind === 'file' && request.file) return `PR Review · file ${request.file.path}`;
   return 'PR Review · request';
 }
 
-const HEADER = /^PR Review · (?:(request)|(.+), (new|old) lines (\d+)–(\d+))$/;
+const HEADER = /^PR Review · (?:(request)|(.+), (new|old) lines (\d+)–(\d+)( in local changes)?)$/;
 const THREAD_HEADER = /^PR Review · thread (\S+) on (.+?)(?:, (new|old) lines (\d+)–(\d+))?$/;
 const FILE_HEADER = /^PR Review · file (.+)$/;
 
@@ -195,7 +199,7 @@ export function readPrompt(text: string): AgentRequest | null {
   const m = HEADER.exec(first.trim());
   if (!m) return null;
   if (m[1]) return { kind: 'prompt', prompt, target: null };
-  const lines: AgentRequest = { kind: 'lines', prompt, target: { path: m[2]!, side: m[3] === 'old' ? 'LEFT' : 'RIGHT', startLine: Number(m[4]), endLine: Number(m[5]) } };
+  const lines: AgentRequest = { kind: 'lines', prompt, target: { path: m[2]!, side: m[3] === 'old' ? 'LEFT' : 'RIGHT', startLine: Number(m[4]), endLine: Number(m[5]), ...(m[6] ? { local: true } : {}) } };
   const selected = end >= 0 ? body.slice(end).split('\n').find((l) => l.startsWith(SELECTED)) : undefined;
   const parts = selected ? /^("(?:[^"\\]|\\.)*"), columns (\d+)(?:–(\d+))?/.exec(selected.slice(SELECTED.length)) : null;
   if (parts) {
@@ -220,7 +224,7 @@ export function claudeSystemPrompt(snapshot: PrSnapshot): string {
   const change = branch
     ? [
         `The checkout is on the pull request's branch ${branch}, where the user contributes. When the user asks you to change the code (fix, rename, refactor…), change the files and say in a line or two what you changed. Commit or push only when the user asks you to: commit on this branch, push it to the pull request's branch, never force-push, and never switch branches. The user sees uncommitted changes and unpushed commits under Local changes in PR Review.`,
-        `- A request to change the code: change the files (see the last rule). A request for a review comment, or a reply to a thread: add exactly one with the pr-review tool add_draft (pr "${key}"; for lines, where their context says), and say in your reply what it says.`,
+        `- A request to change the code: change the files (see the last rule). A request for a review comment: add exactly one with the pr-review tool add_draft (pr "${key}"; for lines, where their context says), and say in your reply what it says.`,
       ]
     : [
         'The checkout is read only: it follows the pull request’s latest push. Don’t change files; the user can switch PR Review to Contribute (on the branch) for that.',
@@ -228,46 +232,58 @@ export function claudeSystemPrompt(snapshot: PrSnapshot): string {
       ];
   return [
     `You are working inside PR Review, the macOS app where the user reviews GitHub pull request ${details.url} (PR Review key "${key}"). It is checked out at ${worktree.path}, your working directory: use it instead of creating another worktree.`,
-    `Prompts from PR Review start with a header: "PR Review · request", "PR Review · <path>, new|old lines A–B" for a question about those lines, "PR Review · thread <id> on <path>…" for one about a review thread, or "PR Review · file <path>" for one about the file the user has open. After the user's words, "${CONTEXT}" gives the thread, the lines' code, the review comments on them and where a new comment there goes.`,
+    `Prompts from PR Review start with a header: "PR Review · request", "PR Review · <path>, new|old lines A–B" for a question about those lines (ending "${LOCAL}" for lines of the checkout's own changes, which aren't on GitHub), "PR Review · thread <id> on <path>…" for one about a review thread, or "PR Review · file <path>" for one about a file. After the user's words, "${CONTEXT}" gives the thread, the lines' code, the review comments on them and where a new comment there goes.`,
     'How to respond: decide from each request whether it asks a question, asks you to do something in PR Review, or asks for a review comment.',
     '- A question, or a request to check, investigate or explain something: answer it in your reply only. Do not add a review comment, even if you find a problem: describe it in the answer, and the user can ask for a comment.',
     '- A request to do something in PR Review (mark files as viewed, show or find a file, a line, a comment or where something is): do it with the pr-review tools (set_viewed, show_in_app, search_code with show), then say in one line what you did. get_pr lists the files, which are viewed, and the review threads.',
     change[1]!,
-    'If your answer leads to one follow-up you could do in PR Review (a review comment, marking files as viewed, showing something), offer it with the pr-review tool offer_choices instead of asking in words. Your answer comes first and is complete on its own: what you found, and for a comment what it would say. The user reads your answer, not the choices’ prompts, so never leave a conclusion to a choice. Call offer_choices last, with a short question and its choices (e.g. "Yes, leave a comment", with the prompt to send you, and "No"), and write nothing after it: no word about the buttons.',
+    `- A reply to a review thread: add exactly one with the pr-review tool add_reply (pr "${key}", the thread's id: a prompt about a thread names it in its header), never with add_draft, which would start a new thread; say in your reply what it says. A request to resolve a thread: resolve_thread with its id. Replies and resolving go out when the user submits the review.`,
+    'If your answer leads to one follow-up you could do in PR Review (a review comment, a reply, resolving a thread, marking files as viewed, showing something), offer it with the pr-review tool offer_choices instead of asking in words. When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it that way. Your answer comes first and is complete on its own: what you found, and for a comment what it would say. The user reads your answer, not the choices’ prompts, so never leave a conclusion to a choice. Call offer_choices last, with a short question and its choices (e.g. "Yes, leave a comment", with the prompt to send you, and "No"), and write nothing after it: no word about the buttons.',
     'When a request needs reading across many files, have a subagent do the search and keep only what it found, so this conversation stays short. Keep answers short: the user reads them in a side panel.',
-    'Never post review comments, reviews or replies to GitHub yourself: they go to the user’s review as drafts, with add_draft, and the user submits them.',
+    'Never post review comments, reviews or replies to GitHub, or resolve threads there, yourself: they go to the user’s review as drafts (add_draft, add_reply, resolve_thread), and the user submits them.',
     change[0]!,
   ].join('\n');
 }
 
-/** What a line question adds after your words: the lines' code, the review comments on them, and where a comment goes. */
+/**
+ * What a line question adds after your words: the lines' code, the review comments on them, and where a comment goes;
+ * for lines in Local changes, which version they're from, and that they can't take a comment.
+ */
 function linesContext(t: LineTarget, context: LineContext | null, selection?: TextSelection): string {
   const threads = context?.threads ?? [];
+  const version = t.side === 'LEFT' ? 'as the file was at the pull request’s latest push' : 'as the file is in the checkout now, not pushed yet';
   return [
-    `${t.path}, ${t.side === 'LEFT' ? 'old' : 'new'} lines ${t.startLine}–${t.endLine}:`,
+    `${t.path}, ${t.side === 'LEFT' ? 'old' : 'new'} lines ${t.startLine}–${t.endLine}${t.local ? `${LOCAL} (${version})` : ''}:`,
     '```',
     context?.code ?? '(lines unavailable)',
     '```',
     ...(selection ? [`${SELECTED}${JSON.stringify(selection.text)}, columns ${columns(selection)} (the part of the line the question is about)`] : []),
     ...(threads.length > 0 ? ['Review comments already on these lines:', ...threads.map((c) => `- ${c.author}: ${c.body.replace(/\s+/g, ' ').trim()}`)] : []),
-    `A comment on these lines goes there: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`,
+    t.local
+      ? 'These lines aren’t on GitHub, so they can’t take a review comment.'
+      : `A comment on these lines goes there: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`,
   ].join('\n');
 }
 
-/** What a question about an open file adds: which file, and where it is (it's read in the worktree, not pasted in). */
+/** What a question about a file adds: which file, and where it is (it's read in the worktree, not pasted in). */
 function fileContext(path: string): string {
   return [
-    `The file ${path}, which the user has open in PR Review: read it in the worktree. "This file" or "here" in the question means it.`,
+    `The file ${path}, which the user picked or has open in PR Review: read it in the worktree. "This file" or "here" in the question means it.`,
     `A comment on one of its lines goes there: add_draft (path "${path}", the line, side "RIGHT"); only lines the pull request shows in its diff can take one.`,
   ].join('\n');
 }
 
-/** What a question about a review thread adds: the whole thread, then its lines' code and where a comment there goes. */
-function threadContext(path: string, t: LineTarget | null, context: LineContext | null): string {
+/**
+ * What a question about a review thread adds: the whole thread (and whether PR Review shows it as likely addressed),
+ * how to reply to it or resolve it, then its lines' code and where a new comment there goes.
+ */
+function threadContext(id: string, path: string, t: LineTarget | null, context: LineContext | null): string {
   const where = t ? `${path}, ${t.side === 'LEFT' ? 'old' : 'new'} lines ${t.startLine}–${t.endLine}` : `${path} (a comment on the file)`;
   return [
     `The review thread on ${where}:`,
     ...(context?.threads ?? []).map((c) => `- ${c.author}: ${c.body.replace(/\s+/g, ' ').trim()}`),
+    ...(context?.addressed ? ['PR Review shows this thread as likely addressed: the code changed since its last comment.'] : []),
+    `A reply in this thread: add_reply (thread "${id}"). Resolving it: resolve_thread (thread "${id}").`,
     ...(t ? ['The code there:', '```', context?.code ?? '(lines unavailable)', '```', `A new comment on these lines goes there: add_draft (path "${t.path}", line ${t.endLine}${t.startLine !== t.endLine ? `, start_line ${t.startLine}` : ''}, side "${t.side}").`] : []),
   ].join('\n');
 }
@@ -281,7 +297,7 @@ export function claudePrompt(request: AgentRequest, context: LineContext | null 
   const words = request.prompt.trim();
   const about =
     request.kind === 'thread' && request.thread
-      ? threadContext(request.thread.path, request.target, context)
+      ? threadContext(request.thread.id, request.thread.path, request.target, context)
       : request.kind === 'lines' && request.target
         ? linesContext(request.target, context, request.selection)
         : request.kind === 'file' && request.file

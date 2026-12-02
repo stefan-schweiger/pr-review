@@ -57,6 +57,10 @@ export interface Api {
   deleteDraft(key: string, draftId: string): Promise<void>;
   /** Deletes several drafts. */
   deleteDrafts(key: string, ids: string[]): Promise<void>;
+  /** Changes a drafted reply's text (it's yours then, even if an agent wrote it); deleteDraft deletes one. */
+  updateReplyDraft(key: string, id: string, body: string): Promise<void>;
+  /** Marks a review thread to be resolved when the review is submitted, or (`resolve` false) takes that back. */
+  resolveOnSubmit(key: string, threadId: string, resolve: boolean): Promise<void>;
   reply(key: string, threadId: string, body: string): Promise<void>;
   setResolved(key: string, threadId: string, resolved: boolean): Promise<void>;
   react(key: string, subjectId: string, content: ReactionContent, add: boolean): Promise<void>;
@@ -221,6 +225,8 @@ export const API_METHODS = [
   'saveDraft',
   'deleteDraft',
   'deleteDrafts',
+  'updateReplyDraft',
+  'resolveOnSubmit',
   'reply',
   'setResolved',
   'react',

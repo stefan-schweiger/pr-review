@@ -39,14 +39,21 @@ export interface PrUi {
   /** Bumped by every jump, so selecting the same file again scrolls back to it. */
   focusSeq: number;
   collapsed: Record<string, boolean>;
+  /** File tree folders opened or closed by hand; the rest follow `foldAll`, or else the tree's default. */
+  folders: Record<string, boolean>;
+  /** Expand all or Collapse all in the Files panel's header: every folder open or closed, except those changed since by hand. */
+  foldAll: 'open' | 'closed' | null;
   openComments: Record<string, boolean>;
   showSubmit: boolean;
   /** The merge dialog. */
   showMerge: boolean;
   /** The output of background quick actions. */
   showRuns: boolean;
-  /** A review thread the next question to Claude is about (shown over its box); `seq` focuses the box again. */
-  claudeRef: { threadId: string; seq: number } | null;
+  /**
+   * What the next question to Claude is about, shown over its box until it's sent or removed: a review thread ("Ask
+   * Claude" on it), or a file (from its menu). `seq` focuses the box again.
+   */
+  claudeRef: { kind: 'thread'; threadId: string; seq: number } | { kind: 'file'; path: string; seq: number } | null;
   /** A question the Claude conversation should scroll to and highlight; `seq` repeats a jump to the same one. */
   focusAsk: { id: string; seq: number } | null;
   showVersions: boolean;
@@ -63,6 +70,8 @@ export interface PrUi {
   searchDetails: boolean;
   /** Bumped by ⌘⇧F, so the search box takes focus again. */
   searchFocusSeq: number;
+  /** Expand all (open) or Collapse all in the Search panel's header, for the results there; \`seq\` repeats it. */
+  searchFold: { open: boolean; seq: number } | null;
   /** A line a file tab should show and select (a search result); `seq` repeats a jump to the same line. */
   focusLine: { path: string; line: number; seq: number } | null;
   /** ⌘F: find in the code on screen, in both versions of a diff or one. The query stays when the bar closes, like VS Code's. */
@@ -92,6 +101,8 @@ const DEFAULT_UI: PrUi = {
   focusElement: null,
   focusSeq: 0,
   collapsed: {},
+  folders: {},
+  foldAll: null,
   openComments: {},
   showSubmit: false,
   showMerge: false,
@@ -103,6 +114,7 @@ const DEFAULT_UI: PrUi = {
   search: { pattern: '', matchCase: false, wholeWord: false, regex: false, include: '', exclude: '', scope: 'changed' },
   searchDetails: false,
   searchFocusSeq: 0,
+  searchFold: null,
   focusLine: null,
   find: { open: false, pattern: '', matchCase: false, wholeWord: false, regex: false, side: 'both' },
   findFocusSeq: 0,
@@ -153,7 +165,13 @@ export function sidePanelShows(ui: PrUi, tab: SidePanelTab): boolean {
 export function askAboutThread(key: string, threadId: string): void {
   setViewContext(key, { kind: 'thread', threadId });
   showSidePanel(key, 'claude');
-  updateUi(key, (ui) => ({ claudeRef: { threadId, seq: (ui.claudeRef?.seq ?? 0) + 1 } }));
+  updateUi(key, (ui) => ({ claudeRef: { kind: 'thread', threadId, seq: (ui.claudeRef?.seq ?? 0) + 1 } }));
+}
+
+/** "Ask Claude" in a file's menu: the conversation, with the file over its box for the next question. */
+export function askAboutFile(key: string, path: string): void {
+  showSidePanel(key, 'claude');
+  updateUi(key, (ui) => ({ claudeRef: { kind: 'file', path, seq: (ui.claudeRef?.seq ?? 0) + 1 } }));
 }
 
 /** Shows question `id` in the Claude conversation (from a line's marker). */

@@ -82,6 +82,22 @@ describe('a question about a review thread', () => {
     expect(claudePrompt(fileThread, { code: null, threads: [] })).toContain('The review thread on docs/a b.md (a comment on the file):');
   });
 
+  it('says how to reply in the thread and resolve it, and when PR Review shows it as likely addressed', () => {
+    const p = claudePrompt(thread, { code: 'x', threads: [], addressed: true });
+    expect(p).toContain('PR Review shows this thread as likely addressed: the code changed since its last comment.');
+    expect(p).toContain('A reply in this thread: add_reply (thread "PRRT_1"). Resolving it: resolve_thread (thread "PRRT_1").');
+    expect(claudePrompt(thread, { code: 'x', threads: [] })).not.toContain('likely addressed');
+  });
+
+  it('is replied to with add_reply, never add_draft, and resolved with resolve_thread, both with the review', () => {
+    const rules = claudeSystemPrompt(snap);
+    expect(rules).toContain('A reply to a review thread: add exactly one with the pr-review tool add_reply');
+    expect(rules).toContain('never with add_draft, which would start a new thread');
+    expect(rules).toContain('A request to resolve a thread: resolve_thread with its id. Replies and resolving go out when the user submits the review.');
+    expect(rules).toContain('When a review thread looks done (you fixed what it asked, or its context says PR Review shows it as likely addressed), offer to resolve it that way.');
+    expect(rules).not.toContain('a reply to a thread: add exactly one with the pr-review tool add_draft');
+  });
+
   it('is read back from the session with its thread, and labelled by it', () => {
     expect(readPrompt(claudePrompt(thread))).toEqual(thread);
     expect(readPrompt(claudePrompt(fileThread))).toEqual(fileThread);
@@ -189,13 +205,13 @@ describe('the conversation’s model picker', () => {
   });
 });
 
-describe('a question about the file open in a tab', () => {
+describe('a question about a file, open in a tab or picked from its menu', () => {
   const request = { kind: 'file' as const, prompt: 'What does this file do?', target: null, file: { path: 'src/billing/rate.ts' } };
 
   it('says which file in its header and context, and is read back from the session as it was', () => {
     const p = claudePrompt(request);
     expect(p.split('\n')[0]).toBe('PR Review · file src/billing/rate.ts');
-    expect(p).toContain('The file src/billing/rate.ts, which the user has open in PR Review');
+    expect(p).toContain('The file src/billing/rate.ts, which the user picked or has open in PR Review');
     expect(p).toContain('add_draft (path "src/billing/rate.ts"');
     expect(readPrompt(p)).toEqual(request);
   });
@@ -238,5 +254,30 @@ describe('a question about a word or name selected on a line', () => {
     const { selection: _, ...whole } = request;
     expect(claudePrompt(whole)).not.toContain('Selected on these lines');
     expect(readPrompt(claudePrompt(whole))).toEqual(whole);
+  });
+});
+
+describe('a question about lines in Local changes', () => {
+  const request: AgentRequest = { kind: 'lines', prompt: 'Is this right?', target: { path: 'src/a.ts', side: 'RIGHT', startLine: 4, endLine: 6, local: true } };
+
+  it('says so in its header and context, with which version, and that the lines can’t take a comment', () => {
+    const p = claudePrompt(request, { code: 'const x = 1;', threads: [] });
+    expect(p.split('\n')[0]).toBe('PR Review · src/a.ts, new lines 4–6 in local changes');
+    expect(p).toContain('src/a.ts, new lines 4–6 in local changes (as the file is in the checkout now, not pushed yet):');
+    expect(p).toContain('These lines aren’t on GitHub, so they can’t take a review comment.');
+    expect(p).not.toContain('add_draft');
+    const old: AgentRequest = { ...request, target: { ...request.target!, side: 'LEFT' } };
+    expect(claudePrompt(old)).toContain('old lines 4–6 in local changes (as the file was at the pull request’s latest push):');
+  });
+
+  it('is read back from the session as it was, and labelled as local', () => {
+    expect(readPrompt(claudePrompt(request))).toEqual(request);
+    expect(requestLabel(request, { fileName: true })).toBe('a.ts:4–6 (local changes)');
+    // The pull request's own lines stay as they were.
+    expect(readPrompt(claudePrompt(lines))?.target).not.toHaveProperty('local');
+  });
+
+  it('is explained in the system prompt', () => {
+    expect(claudeSystemPrompt(snap)).toContain('ending " in local changes" for lines of the checkout\'s own changes');
   });
 });

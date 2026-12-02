@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Expand all and Collapse all** in the header of the Files and Search panels open or fold every folder of the file tree, or every search result, at once ([#18](https://github.com/stefan-schweiger/pr-review/issues/18)). In All files, Expand all opens the folders with changes, as the tree starts: all of them would list the whole repository. In Search they take the place of the Expand all / Collapse all text beside the results count.
+- **Ask Claude in a file’s menu** (its ⋯ button, a right-click in the file tree, the file tab’s menu) puts the file over the Claude box for your next question ([#6](https://github.com/stefan-schweiger/pr-review/issues/6)).
+- **+ on a line GitHub can’t take a comment on** (in Local changes, or an unchanged line you expanded) opens Ask Claude straight away, instead of a warning, and is blue there rather than its usual colour ([#14](https://github.com/stefan-schweiger/pr-review/issues/14)). A question about lines in Local changes gives Claude the code as it is in your checkout, and its marker shows there.
+- **Right-click in a text box** shows the spelling suggestions and Add to Dictionary on a misspelled word, then Cut, Copy, Paste and Select All; on selected text elsewhere, Copy ([#17](https://github.com/stefan-schweiger/pr-review/issues/17)).
+- **Claude replies in a review thread, and resolves it, with your review** ([#7](https://github.com/stefan-schweiger/pr-review/issues/7), [#8](https://github.com/stefan-schweiger/pr-review/issues/8)). Asked to reply (“reply Fixed in abc123”), Claude drafts a reply in that thread, where it shows marked “Draft reply · from Claude” with Edit and Delete. Asked to resolve a thread, or after you accept its offer to when a thread looks done, it marks the thread, which says so, with **Don’t resolve** to take it back. Submit review lists both, puts the replies in the review, in their threads, and resolves the marked threads once the review is submitted; with nothing else to submit, it only resolves them. Before, a reply Claude wrote became a new comment on the line, and so a second thread. Other agents can do the same through the MCP server’s new `add_reply` and `resolve_thread` tools.
+
+### Fixes
+
+- Text typed in the Claude box and not sent yet was lost when the panel closed or the Overview took the files’ place. It now stays, for each pull request, until it’s sent or cleared ([#12](https://github.com/stefan-schweiger/pr-review/issues/12)).
+- Comment boxes only grew when you pressed Enter, so a long reply scrolled and its first line was cut off. They now grow with what you type, wrapped lines too: replies and the Overview’s comment up to about 5 lines, new comments and edits up to 14, and only then scroll ([#16](https://github.com/stefan-schweiger/pr-review/issues/16)).
+- + on a line without comments yet opened the comment editor without the cursor in it.
+- In a narrow comment editor, the hint beside the buttons was squeezed to a few words per line. The buttons now go under it.
+
 ## 0.4.0
 
 - **Review or contribute**, switched in the middle of the header (where Overview · Files · Commits used to be). Review uses PR Review’s own worktree, detached at the latest push and updated with every push; Claude can read the code and suggests changes as review comments. Contribute checks out the pull request’s branch (in your own worktree, if it’s already checked out there): you edit files in your editor or ask Claude (which commits and pushes only when you ask it to), and a bar below the title shows the branch, uncommitted files, unpushed commits and new commits on GitHub, with **Local changes**, **Discard**, **Commit…** (and push) and **Pull**/**Push**. Pushing is never forced, and only offered when you can push to the branch. Your own pull requests start in Contribute, others in Review, and PR Review remembers what you chose. Switching explains first what changes; “Don’t explain this again” turns that off (Settings › General turns it back on). It all works without Claude: edits you make in your editor show as they happen.

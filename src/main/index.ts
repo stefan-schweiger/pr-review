@@ -9,6 +9,7 @@ import { checkForUpdate, currentVersion } from './updates';
 import { appTheme, DEFAULT_APP_THEME } from '../shared/themes';
 import { registerIpc } from './ipc';
 import { SessionRegistry, userDataSubdir } from './sessions';
+import { textMenuItems } from './textMenu';
 
 let registry: SessionRegistry | undefined;
 let windowBackground = appTheme(DEFAULT_APP_THEME).background;
@@ -22,6 +23,14 @@ function applyAppTheme(id: string): void {
 }
 
 if (process.env.PR_REVIEW_USER_DATA) app.setPath('userData', process.env.PR_REVIEW_USER_DATA);
+// Automated runs also stay in the background on macOS: no Dock icon, and never the active app, so they don't take the
+// keyboard from whatever you're typing in. Set again as launching finishes and once ready, which reset it.
+if (process.env.PR_REVIEW_HIDDEN_WINDOWS && process.platform === 'darwin') {
+  const background = () => app.setActivationPolicy('accessory');
+  background();
+  app.on('will-finish-launching', background);
+  app.on('ready', background);
+}
 
 /** Pop-out windows show one PR; links always go to the main window. */
 const popOuts = new WeakMap<BrowserWindow, string>();
@@ -110,6 +119,12 @@ function createWindow(popOutKey?: string): BrowserWindow {
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('http://localhost')) event.preventDefault();
+  });
+  // A right-click in a text box or on selected text: spelling fixes, Cut, Copy and Paste (see textMenuItems).
+  win.webContents.on('context-menu', (_event, params) => {
+    const contents = win.webContents;
+    const items = textMenuItems(params, { replace: (word) => contents.replaceMisspelling(word), learn: (word) => contents.session.addWordToSpellCheckerDictionary(word) });
+    if (items.length > 0) Menu.buildFromTemplate(items).popup({ window: win });
   });
   const hash = popOutKey ? `pr=${encodeURIComponent(popOutKey)}` : '';
   const devUrl = process.env.ELECTRON_RENDERER_URL;
@@ -343,8 +358,8 @@ void app.whenReady().then(async () => {
       if (win) bringToFront(win);
     },
     notify: (title, body, url) => {
-      // In the app, the status bar shows it.
-      if (BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return;
+      // In the app, the status bar shows it. Automated runs (hidden windows) never notify.
+      if (process.env.PR_REVIEW_HIDDEN_WINDOWS || BrowserWindow.getFocusedWindow() || !Notification.isSupported()) return;
       const note = new Notification({ title, body });
       note.on('click', () => openFromUrl(`prreview://open?pr=${encodeURIComponent(url)}`));
       note.show();

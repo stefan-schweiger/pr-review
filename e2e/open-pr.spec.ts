@@ -1,6 +1,6 @@
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createServer, type Server } from 'node:http';
@@ -9,6 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Api } from '../src/shared/ipc';
 import { appendSession } from '../test/helpers/claudeSession';
+
+/** The "+" in a diff's gutter, as drawn on a line that takes a review comment (read in one test, compared in a later one). */
+let commentPlus = '';
+type Styles = { getComputedStyle(el: unknown): { backgroundColor: string; lineHeight: string } };
 
 const L =(...ls: string[]) => `${ls.join('\n')}\n`;
 const BASE_FILE = L('export function total(items: number[]): number {', '  let sum = 0;', '  for (const i of items) {', '    sum += i;', '  }', '  return sum;', '}');
@@ -97,6 +101,8 @@ function mockGitHub(fx: Fixture, received: { query: string; vars: Record<string,
     if (q.includes('timelineItems')) return { repository: { pullRequest: { comments: { nodes: [] }, reviews: { nodes: [] }, timelineItems: { nodes: [] } } } };
     if (q.includes('addPullRequestReview(')) return { addPullRequestReview: { pullRequestReview: { id: 'R1' } } };
     if (q.includes('addPullRequestReviewThread(')) return { addPullRequestReviewThread: { thread: { id: 'T_new' } } };
+    if (q.includes('addPullRequestReviewThreadReply(')) return { addPullRequestReviewThreadReply: { comment: { id: 'C_reply', state: 'PENDING' } } };
+    if (q.includes('resolveReviewThread(')) return { resolveReviewThread: { thread: { isResolved: true, resolvedBy: { login: 'reviewer' }, viewerCanResolve: false, viewerCanUnresolve: true } } };
     if (q.includes('submitPullRequestReview(')) return { submitPullRequestReview: { pullRequestReview: { id: 'R1', state: 'COMMENTED' } } };
     if (q.includes('headRefOid')) {
       return {
@@ -248,7 +254,8 @@ test.beforeAll(async () => {
   chmodSync(fakeClaude, 0o755);
   app = await electron.launch({
     args: ['out/main/index.js'],
-    env: { ...process.env, PR_REVIEW_USER_DATA: userData, PR_REVIEW_API: `http://127.0.0.1:${port}`, PR_REVIEW_TOKEN: 'test-token', PR_REVIEW_MCP_TOKEN: MCP_TOKEN, PR_REVIEW_CLAUDE: fakeClaude, CLAUDE_CONFIG_DIR: join(fx.root, 'claude') },
+    // Hidden windows: the app stays off screen and in the background, instead of taking your screen and keyboard.
+    env: { ...process.env, PR_REVIEW_HIDDEN_WINDOWS: '1', PR_REVIEW_USER_DATA: userData, PR_REVIEW_API: `http://127.0.0.1:${port}`, PR_REVIEW_TOKEN: 'test-token', PR_REVIEW_MCP_TOKEN: MCP_TOKEN, PR_REVIEW_CLAUDE: fakeClaude, CLAUDE_CONFIG_DIR: join(fx.root, 'claude') },
   });
   win = await app.firstWindow();
 });
@@ -337,6 +344,39 @@ test('an agent adds a draft over MCP: it is in your review right away and goes o
   const posted = received.slice(before).find((r) => r.query.includes('addPullRequestReviewThread('));
   expect(posted?.vars).toMatchObject({ path: 'src/calc.ts', line: 8, body: 'Read the rate from config.' });
   await expect(win.getByText('Draft · from Codex', { exact: true })).toBeHidden();
+});
+
+test('an agent replies in a review thread and marks it to resolve over MCP: both go out when you submit', async () => {
+  const client = new Client({ name: 'e2e', version: '1' });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${mcpPort}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${MCP_TOKEN}`, 'X-PR-Review-Agent': 'Codex' } } }),
+  );
+  const reply = (await client.callTool({ name: 'add_reply', arguments: { pr: 'acme/demo#1', thread: 'T_outdated', body: 'Negative items are rejected now.' } })) as { isError?: boolean };
+  expect(reply.isError).toBeFalsy();
+  const resolve = (await client.callTool({ name: 'resolve_thread', arguments: { pr: 'acme/demo#1', thread: 'T_outdated' } })) as { isError?: boolean };
+  expect(resolve.isError).toBeFalsy();
+  await client.close();
+
+  // In the thread: the reply as a draft, and the mark, which can be taken back.
+  const thread = win.locator('[id="thread-T_outdated"]');
+  await expect(thread.getByText('Draft reply · from Codex', { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(thread.getByText('Negative items are rejected now.')).toBeVisible();
+  await expect(thread.getByRole('status')).toContainText('Codex marked this conversation to be resolved when you submit your review.');
+
+  await win.getByRole('button', { name: /Submit review/ }).first().click();
+  const dialog = win.getByRole('dialog', { name: 'Submit your review' });
+  await expect(dialog).toContainText('Reply · from Codex');
+  await expect(dialog.getByRole('region', { name: /Resolved when you submit/ })).toContainText('Marked by Codex');
+  const before = received.length;
+  await dialog.getByRole('button', { name: 'Submit review (1)' }).click();
+  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  const sent = received.slice(before);
+  const order = (name: string) => sent.findIndex((r) => r.query.includes(`${name}(`));
+  expect(sent[order('addPullRequestReviewThreadReply')]?.vars).toMatchObject({ threadId: 'T_outdated', reviewId: 'R1', body: 'Negative items are rejected now.' });
+  expect(sent[order('resolveReviewThread')]?.vars).toMatchObject({ threadId: 'T_outdated' });
+  expect(order('addPullRequestReviewThreadReply')).toBeLessThan(order('submitPullRequestReview'));
+  expect(order('submitPullRequestReview')).toBeLessThan(order('resolveReviewThread'));
+  await expect(thread.getByText('Draft reply · from Codex', { exact: true })).toBeHidden();
 });
 
 test('asking Claude about a line: the line gets a marker, the answer is in the side panel, its comment a draft', async () => {
@@ -522,8 +562,17 @@ test('the Claude box asks about what you have selected or open in the diff', asy
 
   // Selecting lines 3–5 (dragging down the line numbers) puts them over the box, and the question goes with them.
   const file = win.locator('section[aria-label="src/calc.ts"]');
-  await file.locator('[data-additions] [data-column-number="3"]').first().scrollIntoViewIfNeeded();
-  const from = await file.locator('[data-additions] [data-column-number="3"]').first().boundingBox();
+  // A drag is measured once Claude is done and the diff holds still: the cards of an answer (its marker, a comment it
+  // added) can still be arriving on these lines, and the drag would miss them.
+  const settled = async (line: typeof file) => {
+    await expect.poll(() => win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key).then((v) => !v?.busy && v?.pending.length === 0), { timeout: 20_000 }).toBe(true);
+    let last = '';
+    await expect.poll(async () => [last, (last = JSON.stringify(await line.boundingBox()))][0] === last, { intervals: [150] }).toBe(true);
+  };
+  const three = file.locator('[data-additions] [data-column-number="3"]').first();
+  await three.scrollIntoViewIfNeeded();
+  await settled(three);
+  const from = await three.boundingBox();
   const to = await file.locator('[data-additions] [data-column-number="5"]').first().boundingBox();
   await win.mouse.move(from!.x + from!.width / 2, from!.y + from!.height / 2);
   await win.mouse.down();
@@ -549,6 +598,7 @@ test('the Claude box asks about what you have selected or open in the diff', asy
   const code = async (n: number) => {
     const token = file.locator(`[data-additions] [data-line="${n}"] span`).first();
     await token.scrollIntoViewIfNeeded();
+    await settled(token);
     return (await token.boundingBox())!;
   };
   const dragOverCode = async (a: number, b: number) => {
@@ -640,6 +690,99 @@ test('with a file open in its own tab, the Claude box asks about that file', asy
   await expect(fileChip).toBeVisible();
   await win.getByRole('button', { name: 'Close src/calc.ts' }).click();
   await expect(fileChip).toHaveCount(0);
+});
+
+test('Ask Claude in a file’s menu puts the file over the Claude box, and what you type there stays until it’s sent', async () => {
+  const key = 'github.com/acme/demo#1';
+  const panel = win.getByRole('region', { name: 'Claude' });
+  const box = panel.getByRole('textbox', { name: 'Ask Claude' });
+  const picked = panel.locator('[title="Your next question is about src/calc.ts"]');
+  const lastRequest = () => win.evaluate((k) => (globalThis as unknown as { api: Api }).api.claudeView(k), key).then((v) => v?.exchanges.at(-1)?.request);
+
+  // The file's menu is a native one, which a test can't click: here it answers "Ask Claude" by itself.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('api:contextMenu');
+    ipcMain.handle('api:contextMenu', () => 'file:ask');
+  });
+  try {
+    await win.locator('[data-sidebar]').getByText('calc.ts', { exact: true }).first().click({ button: 'right' });
+    await expect(picked).toBeVisible();
+  } finally {
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('api:contextMenu');
+      ipcMain.handle('api:contextMenu', () => null);
+    });
+  }
+  await expect(box).toBeFocused();
+  await expect(box).toHaveAttribute('placeholder', 'Ask Claude about this file…');
+
+  // What you type stays when the panel goes (the Overview takes the files' place) and comes back.
+  await box.fill('What does this');
+  const left = win.getByRole('navigation', { name: 'Overview, files and commits' });
+  await left.getByRole('button', { name: 'Overview' }).click();
+  await expect(panel).toHaveCount(0);
+  await left.getByRole('button', { name: 'Files' }).click();
+  await expect(box).toHaveValue('What does this');
+  await expect(picked).toBeVisible();
+  await box.fill('What does this file do?');
+  await box.press('Enter');
+  await expect.poll(lastRequest, { timeout: 15_000 }).toMatchObject({ kind: 'file', prompt: 'What does this file do?', file: { path: 'src/calc.ts' } });
+  // Sent: the box is empty and about the pull request again.
+  await expect(box).toHaveValue('');
+  await expect(picked).toHaveCount(0);
+});
+
+test('Collapse all and Expand all fold the file tree and the search results; a new comment takes the focus; a reply box grows with its text', async () => {
+  const tree = win.locator('[data-sidebar]');
+  const folders = tree.locator('nav[aria-label="Files"] button[aria-expanded]:not([aria-label])');
+  const states = () => folders.evaluateAll((els) => [...new Set(els.map((el) => el.getAttribute('aria-expanded')))]);
+  await expect.poll(states).toEqual(['true']);
+  await tree.getByRole('button', { name: 'Collapse all' }).click();
+  await expect.poll(states).toEqual(['false']);
+  await expect(tree.getByText('calc.ts', { exact: true })).toHaveCount(0);
+  await tree.getByRole('button', { name: 'Expand all' }).click();
+  await expect.poll(states).toEqual(['true']);
+  await expect(tree.getByText('calc.ts', { exact: true }).first()).toBeVisible();
+
+  // The same buttons fold Search's results.
+  const left = win.getByRole('navigation', { name: 'Overview, files and commits' });
+  await left.getByRole('button', { name: 'Search' }).click();
+  const search = win.getByRole('search', { name: 'Find in files' });
+  await search.getByRole('textbox', { name: 'Search' }).fill('items');
+  const results = search.locator('button[aria-expanded]:not([aria-label])');
+  const resultStates = () => results.evaluateAll((els) => [...new Set(els.map((el) => el.getAttribute('aria-expanded')))]);
+  await expect.poll(resultStates, { timeout: 15_000 }).toEqual(['true']);
+  await tree.getByRole('button', { name: 'Collapse all' }).click();
+  await expect.poll(resultStates).toEqual(['false']);
+  await tree.getByRole('button', { name: 'Expand all' }).click();
+  await expect.poll(resultStates).toEqual(['true']);
+  await left.getByRole('button', { name: 'Files' }).click();
+
+  // "+" on a line without comments yet opens the comment editor, ready to type in.
+  const file = win.locator('section[aria-label="src/calc.ts"]');
+  const four = file.locator('[data-additions] [data-column-number="4"]').first();
+  await four.scrollIntoViewIfNeeded();
+  await four.hover();
+  commentPlus = await file.locator('[data-utility-button]').first().evaluate((el) => (globalThis as unknown as Styles).getComputedStyle(el).backgroundColor);
+  await file.locator('[data-utility-button]').first().click();
+  await expect(file.getByPlaceholder(/^Leave a comment/)).toBeFocused();
+  await file.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(file.getByPlaceholder(/^Leave a comment/)).toHaveCount(0);
+
+  // The reply box starts one line high, grows as the text wraps, and stops at about 5 lines (then it scrolls).
+  const reply = win.locator('[id="thread-T_outdated"]').getByRole('textbox', { name: 'Reply' });
+  await reply.scrollIntoViewIfNeeded();
+  const height = async () => (await reply.boundingBox())!.height;
+  const lineHeight = parseFloat(await reply.evaluate((el) => (globalThis as unknown as Styles).getComputedStyle(el).lineHeight));
+  const one = await height();
+  await reply.fill('word '.repeat(40));
+  expect(await height()).toBeGreaterThan(one + lineHeight / 2);
+  await reply.fill('word '.repeat(600));
+  const most = await height();
+  expect(most).toBeGreaterThan(one + 3.5 * lineHeight);
+  expect(most).toBeLessThanOrEqual(one + 4 * lineHeight + 1);
+  await reply.fill('');
+  await expect.poll(height).toBe(one);
 });
 
 test('Settings › General lists the repositories found, each with its clone', async () => {
@@ -751,6 +894,28 @@ test('contributing on the branch: your edits show as they happen and under Local
   // Another edit shows in the diff as it happens.
   appendFileSync(calc, '// and once more\n');
   await expect(section.getByText('and once more')).toBeVisible({ timeout: 15_000 });
+  // GitHub can't take a comment on these lines: "+" asks Claude about them instead, as they are in the checkout.
+  const last = readFileSync(calc, 'utf8').trimEnd().split('\n').length;
+  const lineNumber = section.locator(`[data-additions] [data-column-number="${last}"]`).first();
+  await lineNumber.scrollIntoViewIfNeeded();
+  await lineNumber.hover();
+  // Drawn in another colour than where it adds a comment.
+  const askPlus = await section.locator('[data-utility-button]').first().evaluate((el) => (globalThis as unknown as Styles).getComputedStyle(el).backgroundColor);
+  expect(commentPlus).not.toBe('');
+  expect(askPlus).not.toBe(commentPlus);
+  await section.locator('[data-utility-button]').first().click();
+  await expect(section.getByText(`Ask about line ${last}`)).toBeVisible();
+  await expect(section.getByText('GitHub can’t take a comment on this line.', { exact: false })).toBeVisible();
+  await expect(section.getByRole('group', { name: 'Comment or ask' })).toHaveCount(0);
+  await expect(section.getByText('GitHub only accepts comments')).toHaveCount(0);
+  const question = section.getByPlaceholder(/^Ask Claude about these lines/);
+  await expect(question).toBeFocused();
+  await question.fill('Why this comment?');
+  await question.press('Meta+Enter');
+  const lastRequest = () => win.evaluate(() => (globalThis as unknown as { api: Api }).api.claudeView('github.com/acme/demo#1')).then((v) => v?.exchanges.at(-1)?.request);
+  await expect.poll(lastRequest, { timeout: 15_000 }).toMatchObject({ kind: 'lines', prompt: 'Why this comment?', target: { path: 'src/calc.ts', side: 'RIGHT', startLine: last, endLine: last, local: true } });
+  // Its marker is on the line in Local changes, and Claude is done before the switch back below.
+  await expect(section.locator('[id^="ask-"]').getByText('Answered', { exact: true })).toBeVisible({ timeout: 20_000 });
   // Back to reviewing waits for the edit to be committed or discarded.
   await checkout.getByRole('radio', { name: 'Review' }).click();
   const back = win.getByRole('dialog', { name: 'Back to reviewing?' });

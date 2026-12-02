@@ -30,13 +30,13 @@ export function CommentEditor({ prKey, kind, commentId, body, onDone }: { prKey:
         id={`edit-${commentId}`}
         autoFocus
         value={text}
-        rows={Math.min(14, Math.max(3, text.split('\n').length + 1))}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void save();
           if (e.key === 'Escape') onDone();
         }}
-        className="resize-y px-2.5 py-2 rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
+        // Fits the comment, wrapped lines too, from 3 lines up to 14; then it scrolls.
+        className="resize-none field-sizing-content min-h-[calc(3lh_+_18px)] max-h-[calc(14lh_+_18px)] px-2.5 py-2 rounded-[7px] bg-side border border-line-2 focus:border-accent outline-none"
       />
       {error && <div className="text-del text-[12px]">{error}</div>}
       <div className="flex items-center gap-2">

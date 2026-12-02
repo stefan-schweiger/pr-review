@@ -138,6 +138,28 @@ export interface Draft {
   origin?: DraftOrigin;
 }
 
+/**
+ * A reply to a review thread that goes out with your review (an agent's, from add_reply), kept on this machine until
+ * then. Submit review adds it to the review the drafts go in, so it's a reply in the thread, not a new one.
+ */
+export interface ReplyDraft {
+  id: string;
+  threadId: string;
+  body: string;
+  createdAt: string;
+  /** Set once Submit review has added it to the review, so trying again doesn't add it twice. */
+  postedId?: string;
+  /** Set for replies an agent added; absent once you edit one. */
+  origin?: DraftOrigin;
+}
+
+/** A review thread to resolve once your review is submitted (an agent's, from resolve_thread). */
+export interface ResolveDraft {
+  threadId: string;
+  createdAt: string;
+  origin?: DraftOrigin;
+}
+
 export interface Version {
   n: number;
   sha: string;
@@ -431,6 +453,9 @@ export interface PrSnapshot {
   threads: ThreadView[];
   conversation: ConversationItem[];
   drafts: Draft[];
+  /** Replies to review threads, and threads to resolve, that go out with your review (see ReplyDraft, ResolveDraft). */
+  replyDrafts: ReplyDraft[];
+  resolveDrafts: ResolveDraft[];
   versions: Version[];
   lastReviewedOid: string | null;
   pendingReview: { id: string; commentCount: number } | null;
@@ -650,6 +675,11 @@ export interface LineTarget {
   side: DiffSide;
   startLine: number;
   endLine: number;
+  /**
+   * Lines in Local changes: new lines are the file as it is in the checkout now, old ones as it was at the latest push.
+   * They aren't on GitHub, so they can't take a review comment.
+   */
+  local?: boolean;
 }
 
 /** Text selected within one line: what it says, and the columns it spans (from 1, both included). */
@@ -668,7 +698,7 @@ export interface AgentRequest {
   target: LineTarget | null;
   /** `thread` only: the review thread asked about, and its file. */
   thread?: { id: string; path: string };
-  /** `file` only: the file asked about (the one open in a tab). */
+  /** `file` only: the file asked about (open in a tab, or picked from its menu). */
   file?: { path: string };
   /** `lines` only: the text selected on the line, when it was part of one (a word, a name), and its columns (from 1). */
   selection?: TextSelection;
