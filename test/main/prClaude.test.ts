@@ -131,6 +131,24 @@ describe('PrClaude', () => {
     expect(claude.view()).toMatchObject({ pending: [], exchanges: [{ asked: 'app', request: { prompt: 'Is this safe?' }, reply: 'Yes.', done: true }] });
   });
 
+  it('clears an error when you ask again in the same process, as after logging in again, and keeps it clear once answered', async () => {
+    const { claude, processes, answer } = setup({ sessionId: 's1' });
+    claude.ask(ask('one'));
+    await vi.waitFor(() => expect(processes[0]?.sent).toHaveLength(1));
+    const proc = processes[0]!;
+    proc.sent.shift();
+    proc.options.onTurn();
+    proc.options.onResult('Failed to authenticate: this login reached its time limit');
+    await vi.waitFor(() => expect(claude.view().error).toBe('Failed to authenticate: this login reached its time limit'));
+    claude.ask(ask('two'));
+    await vi.waitFor(() => expect(proc.sent).toHaveLength(1));
+    expect(processes).toHaveLength(1);
+    expect(claude.view().error).toBeNull();
+    answer(proc);
+    await vi.waitFor(() => expect(claude.view().exchanges.at(-1)?.reply).toBe('ok'));
+    expect(claude.view().error).toBeNull();
+  });
+
   it('sends a question asked while Claude answers into the same process, after the first', async () => {
     const { claude, processes } = setup({ sessionId: 's1' });
     claude.ask(ask('one'));

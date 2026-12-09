@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **The “Your Claude login has expired” card goes once you’ve logged in and asked again.** When Claude Code failed a turn but kept running, the card stayed above the box even after the next answer came through.
+
 ## 0.6.0
 
 - **Submit review, Commit changes and Merge close as you confirm** ([#25](https://github.com/stefan-schweiger/pr-review/issues/25)), so you can go on reading while GitHub answers. The button that opened the dialog shows what’s happening (“Submitting review…”) until it’s done, then a short notice says so, with View on GitHub. If it fails, the error shows under the header with a button that opens the dialog again, with your summary, verdict or commit message as you left them. Sync and Update branch in Merge still keep the dialog open.

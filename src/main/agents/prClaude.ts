@@ -367,6 +367,8 @@ export class PrClaude {
         this.publish();
         return;
       }
+      // A new question: an error from the last one (a login that has expired since) no longer stands.
+      this.error = null;
       for (const p of waiting()) {
         const { prompt } = await this.deps.prepare(p.request);
         Object.assign(p, { state: 'sent', seenBefore: new Set(this.exchanges.map((e) => e.id)) });
@@ -474,7 +476,9 @@ export class PrClaude {
 
   private answered(error: string | null): void {
     this.turnActive = false;
-    if (error && !this.stopping) this.error = error;
+    // Claude Code can fail a turn and go on running (an expired login, then you sign in again): a turn that goes
+    // through clears the error, as a new process would.
+    this.error = error && !this.stopping ? error : null;
     this.stopping = false;
     this.armIdle();
     // What the session ends with now is the app's own writing: anything after it comes from someone else.
