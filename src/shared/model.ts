@@ -757,8 +757,19 @@ export interface Exchange {
   draftIds: string[];
   /** Follow-up choices Claude offered at the end of its answer, shown as buttons (the `offer_choices` tool). */
   offer: ClaudeOffer | null;
+  /** Claude Code couldn't answer (an expired login, a usage limit…): its error, in the answer's place. */
+  failure: ClaudeFailure | null;
   /** Claude's turn ended. */
   done: boolean;
+}
+
+/**
+ * Why Claude Code couldn't answer, in its own words, and what kind of error it is, for what to suggest: log in again
+ * (`login`), wait for a usage limit (`limit`) or a busy service (`overloaded`), or just ask again.
+ */
+export interface ClaudeFailure {
+  kind: 'login' | 'limit' | 'overloaded' | 'other';
+  message: string;
 }
 
 /** Something Claude started in the background (a subagent, or a shell command) that is still running. */

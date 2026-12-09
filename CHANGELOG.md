@@ -2,10 +2,15 @@
 
 ## Unreleased
 
+- **Submit review, Commit changes and Merge close as you confirm** ([#25](https://github.com/stefan-schweiger/pr-review/issues/25)), so you can go on reading while GitHub answers. The button that opened the dialog shows what’s happening (“Submitting review…”) until it’s done, then a short notice says so, with View on GitHub. If it fails, the error shows under the header with a button that opens the dialog again, with your summary, verdict or commit message as you left them. Sync and Update branch in Merge still keep the dialog open.
+- **Each pull request opens as you left it** ([#20](https://github.com/stefan-schweiger/pr-review/issues/20)): Split or Unified, Changed or All files, the side panels, the comments’ filter and order, and the Overview or Files. A pull request opened for the first time starts with the choices you made last, on the Overview.
+- **Sort the comments panel** ([#19](https://github.com/stefan-schweiger/pr-review/issues/19)): the button beside the filter button sorts by Oldest first, Newest first, or File and line (as before).
+
 ### Fixes
 
 - **Hide viewed hides a file you mark viewed every time** ([#26](https://github.com/stefan-schweiger/pr-review/issues/26)). The file you last went to (from the file tree, J and K, a comment or Claude’s answer) stayed listed, folded, while the others went away.
-- **Claude’s answer shows when it offers choices** ([#23](https://github.com/stefan-schweiger/pr-review/issues/23)). When Claude wrote its answer only in its thinking, the app showed “[Ended turn with no further output]” in its place; it now shows the answer, as Claude Desktop does, and never that line. What a choice sends wraps to three lines, all of it in the tooltip.
+- **Claude’s answer shows when it offers choices** ([#23](https://github.com/stefan-schweiger/pr-review/issues/23)). When Claude wrote its answer only in its thinking, the app showed “[Ended turn with no further output]” in its place; it now shows the answer, as Claude Desktop does, and never that line. Claude is also told plainly that only the text it writes is shown, so it writes its answer out after offering choices. What a choice sends wraps to three lines, all of it in the tooltip.
+- **Claude Code’s errors say what to do** ([#27](https://github.com/stefan-schweiger/pr-review/issues/27)). When Claude Code can’t answer, the answer shows its error rather than taking it for Claude’s words, and the error no longer turns into “Claude Code stopped with exit code 1.” An expired login says so, with **Log in** (it runs `claude auth login` in your terminal) and **Ask again**; a usage limit says when it resets, in Claude Code’s words.
 - **A subagent’s report stays in Claude’s answer** ([#24](https://github.com/stefan-schweiger/pr-review/issues/24)), listed under what Claude did as “A subagent reported back”, instead of showing as a message you sent and cutting the answer in two. The same goes for a message from another Claude session.
 - **Commit changes lists many files in full** ([#22](https://github.com/stefan-schweiger/pr-review/issues/22)): the list scrolls instead of squashing each path.
 

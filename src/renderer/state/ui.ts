@@ -4,6 +4,8 @@ import type { CheckoutMode, CodeSearchQuery } from '../../shared/model';
 import { hasUnsavedText, unsentKey, type ComposerTarget } from './unsent';
 import { moveToSlot } from './reorder';
 import { setViewContext } from './viewContext';
+import type { CommentSort } from '../views/pr/threadOrder';
+import { choicesFor, NO_SAVED_VIEWS, parseSavedViews, rememberChoices, sameChoices, viewChoices, type SavedViews } from './viewMemory';
 
 export type PrViewKind = 'overview' | 'files';
 export type ContentTab = { id: 'changes'; kind: 'changes' } | { id: string; kind: 'file'; path: string; preview: boolean; changed: boolean };
@@ -28,6 +30,7 @@ export interface PrUi {
   showDetails: boolean;
   scope: 'pr' | 'file';
   filter: 'open' | 'mine' | 'reply' | 'outdated' | 'resolved' | 'all';
+  commentSort: CommentSort;
   contentTabs: ContentTab[];
   activeContent: string;
   composer: ComposerTarget | null;
@@ -99,6 +102,7 @@ const DEFAULT_UI: PrUi = {
   showDetails: true,
   scope: 'pr',
   filter: 'open',
+  commentSort: 'file',
   contentTabs: [{ id: 'changes', kind: 'changes' }],
   activeContent: 'changes',
   composer: null,
@@ -145,12 +149,46 @@ export function prView(ui: Pick<PrUi, 'view'>): PrViewKind {
   return ui.view ?? 'overview';
 }
 
+const VIEWS_KEY = 'pr-views';
+let savedViews: SavedViews | null = null;
+/** Each pull request's view as it starts in this run, made once so it's the same object every time it's read. */
+const startingUi = new Map<string, PrUi>();
+
+function loadViews(): SavedViews {
+  try {
+    return parseSavedViews(localStorage.getItem(VIEWS_KEY));
+  } catch {
+    return NO_SAVED_VIEWS;
+  }
+}
+
+/** A pull request's view before anything changed it in this run: as you left it, or set up like the last one. */
+function initialUi(key: string): PrUi {
+  let ui = startingUi.get(key);
+  if (!ui) {
+    savedViews ??= loadViews();
+    ui = { ...DEFAULT_UI, ...choicesFor(savedViews, key) };
+    startingUi.set(key, ui);
+  }
+  return ui;
+}
+
+/** Remembers how pull request `key`'s view is set up, for when it's opened again, and for the next new one. */
+function rememberView(key: string, ui: PrUi): void {
+  savedViews = rememberChoices(savedViews ?? loadViews(), key, viewChoices(ui), Date.now());
+  try {
+    localStorage.setItem(VIEWS_KEY, JSON.stringify(savedViews));
+  } catch {
+    return;
+  }
+}
+
 export function usePrUi(key: string): PrUi {
-  return useUiStore((s) => s.byKey[key] ?? DEFAULT_UI);
+  return useUiStore((s) => s.byKey[key] ?? initialUi(key));
 }
 
 export function getPrUi(key: string): PrUi {
-  return useUiStore.getState().byKey[key] ?? DEFAULT_UI;
+  return useUiStore.getState().byKey[key] ?? initialUi(key);
 }
 
 /** Shows the side panel on `tab`, in the Files view. */
@@ -191,11 +229,11 @@ export function showAsk(key: string, id: string): void {
 }
 
 export function updateUi(key: string, patch: Partial<PrUi> | ((ui: PrUi) => Partial<PrUi>)): void {
-  useUiStore.setState((s) => {
-    const cur = s.byKey[key] ?? DEFAULT_UI;
-    const next = typeof patch === 'function' ? patch(cur) : patch;
-    return { byKey: { ...s.byKey, [key]: { ...cur, ...next } } };
-  });
+  const { byKey } = useUiStore.getState();
+  const cur = byKey[key] ?? initialUi(key);
+  const next = { ...cur, ...(typeof patch === 'function' ? patch(cur) : patch) };
+  useUiStore.setState({ byKey: { ...byKey, [key]: next } });
+  if (!sameChoices(cur, next)) rememberView(key, next);
 }
 
 /**

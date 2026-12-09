@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { askPrefix, asks, claudePrompt, claudeSystemPrompt, contextSize, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, promptHeader, readPrompt, requestLabel, sessionTitle } from '../../src/shared/agents';
+import { askPrefix, asks, claudeFailure, claudePrompt, claudeSystemPrompt, contextSize, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, promptHeader, readPrompt, requestLabel, sessionTitle } from '../../src/shared/agents';
 import type { AgentRequest, ClaudeModel, ClaudeView, Exchange, PrSnapshot } from '../../src/shared/model';
 
 const snap = { key: 'github.com/o/r#7', details: { url: 'https://github.com/o/r/pull/7' }, worktree: { path: '/wt/pr-7' } } as unknown as PrSnapshot;
@@ -133,7 +133,7 @@ describe('readPrompt', () => {
 });
 
 describe('asks', () => {
-  const exchange = (id: string, done: boolean): Exchange => ({ id, asked: 'app', request: free, at: null, endedAt: null, reply: '', activity: [], draftIds: [], offer: null, done });
+  const exchange = (id: string, done: boolean): Exchange => ({ id, asked: 'app', request: free, at: null, endedAt: null, reply: '', activity: [], draftIds: [], offer: null, failure: null, done });
   const view = (busy: ClaudeView['busy'], exchanges: Exchange[]): ClaudeView => ({
     sessionId: 's',
     exchanges,
@@ -293,5 +293,19 @@ describe('a question about lines in Local changes', () => {
 
   it('is explained in the system prompt', () => {
     expect(claudeSystemPrompt(snap)).toContain('ending " in local changes" for lines of the checkout\'s own changes');
+  });
+});
+
+describe('claudeFailure', () => {
+  it('tells an expired login, a usage limit and a busy service from other errors, by what Claude Code says', () => {
+    const kind = (message: string) => claudeFailure(message).kind;
+    expect(kind('Failed to authenticate: OAuth session expired and could not be refreshed')).toBe('login');
+    expect(kind('Not logged in · Please run /login')).toBe('login');
+    expect(kind('Invalid API key · Fix external API key')).toBe('login');
+    expect(kind('You’ve hit your 5-hour limit · resets 3:00pm (UTC)')).toBe('limit');
+    expect(kind("You've hit your weekly limit · resets Dec 12")).toBe('limit');
+    expect(kind('API Error: Rate limit reached')).toBe('limit');
+    expect(kind('API Error: 529 Overloaded')).toBe('overloaded');
+    expect(kind('API Error: Your computer went to sleep mid-response.')).toBe('other');
   });
 });

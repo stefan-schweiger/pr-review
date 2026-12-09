@@ -33,6 +33,12 @@ rl.on('line', (line) => {
     return;
   }
   if (text.includes('crash')) { process.stderr.write('No conversation found with session ID: s1'); process.exit(1); }
+  if (text.includes('login')) {
+    out({ type: 'system', subtype: 'init', session_id: 's1' });
+    out({ type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text: 'Failed to authenticate: OAuth session expired and could not be refreshed' }] } });
+    out({ type: 'result', subtype: 'success', is_error: true, result: 'Failed to authenticate' });
+    process.exit(1);
+  }
   out({ type: 'system', subtype: 'init', session_id: 's1' });
   if (text.includes('background')) {
     const watcher = { task_id: 'w1', task_type: 'monitor', description: 'Watch the build', ambient: true };
@@ -157,5 +163,14 @@ describe('startClaude', () => {
     const claude = start([]);
     claude.send('crash');
     expect(await claude.ended).toBe('No conversation found with session ID: s1');
+  });
+
+  it('keeps Claude Code’s own error from the turn, like an expired login, rather than its exit code', async () => {
+    const events: string[] = [];
+    const claude = start(events);
+    claude.send('login');
+    const said = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    expect(await claude.ended).toBe(said);
+    expect(events).toEqual(['turn', `error: ${said}`]);
   });
 });

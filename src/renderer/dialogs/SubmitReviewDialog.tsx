@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { PrSnapshot, ReviewEvent } from '../../shared/model';
-import { api, errorText } from '../api';
-import { Badge, Button, cx, ErrorBox, Icon, MarkdownText } from '../components/ui';
+import { api } from '../api';
+import { Badge, Button, cx, Icon, MarkdownText } from '../components/ui';
 import { discardUnsent, unsentComments } from '../diff/Composer';
 import { threadLocation } from '../diff/ThreadCard';
+import { runJob } from '../state/jobs';
 import { focusFile, loadSummary, requestComposer, saveSummary, updateUi } from '../state/ui';
 
 const VERDICTS: { id: ReviewEvent; title: string; desc: string; tone: string }[] = [
@@ -43,12 +44,13 @@ function DraftBody({ body }: { body: string }) {
   );
 }
 
+/** The verdict of a review being submitted, for the dialog to show again if that fails (the summary is saved anyway). */
+const submittedVerdicts = new Map<string, ReviewEvent>();
+
 export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
   const key = snapshot.key;
   const [summary, setSummary] = useState(() => loadSummary(key));
-  const [event, setEvent] = useState<ReviewEvent>('COMMENT');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [event, setEvent] = useState<ReviewEvent>(() => submittedVerdicts.get(key) ?? 'COMMENT');
   const close = () => updateUi(key, { showSubmit: false });
   const own = snapshot.role === 'author';
   const verdicts = own ? VERDICTS.filter((v) => v.id === 'COMMENT') : VERDICTS;
@@ -66,18 +68,16 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
   // Typed but never added: not part of the review, so say so before it goes out without them.
   const [unsent, setUnsent] = useState(() => unsentComments(key, snapshot.drafts));
 
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
+  // The dialog closes; the Submit review button shows the job, and a failure the pull request's banner.
+  const submit = () => {
+    submittedVerdicts.set(key, event);
+    close();
+    runJob(key, 'submit', 'Submitting review…', async () => {
       await api.submitReview(key, { event, body: summary });
       saveSummary(key, '');
-      close();
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
+      submittedVerdicts.delete(key);
+      return { text: 'Review submitted', url: snapshot.details.url };
+    });
   };
 
   return (
@@ -254,13 +254,12 @@ export function SubmitReviewDialog({ snapshot }: { snapshot: PrSnapshot }) {
               </label>
             ))}
           </fieldset>
-          {error && <ErrorBox message={error} />}
         </div>
         <div className="flex items-center gap-2.5 px-4 py-3 bg-panel border-t border-line-2">
           <span className="flex-1 text-[12px] text-muted">Drafts are saved locally and only go to GitHub when you submit.</span>
           <Button onClick={close}>Keep drafting</Button>
-          <Button variant="primary" disabled={busy || empty || blocked} title={blocked ? 'Move or delete drafts on changed lines first' : undefined} onClick={() => void submit()}>
-            {busy ? 'Submitting…' : count > 0 ? `Submit review (${count})` : 'Submit review'}
+          <Button variant="primary" disabled={empty || blocked} title={blocked ? 'Move or delete drafts on changed lines first' : undefined} onClick={submit}>
+            {count > 0 ? `Submit review (${count})` : 'Submit review'}
           </Button>
         </div>
       </div>

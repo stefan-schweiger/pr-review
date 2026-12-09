@@ -6,7 +6,9 @@ import { Octicon } from '../../components/octicons';
 import { showChanges } from '../../dialogs/VersionsDialog';
 import { useClaudeSettings } from '../../state/claude';
 import { setSessionError } from '../../state/sessions';
+import { FinalJobError, openJobDialog, runJob, useJob } from '../../state/jobs';
 import { leaveCommits, updateUi } from '../../state/ui';
+import { JobBusy } from './Jobs';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const tilde = (path: string) => path.replace(/^\/Users\/[^/]+/, '~');
@@ -99,6 +101,8 @@ export function CheckoutBar({ snapshot }: { snapshot: PrSnapshot }) {
   const key = snapshot.key;
   const w = snapshot.worktree;
   const { busy, run } = useStep(key);
+  const commitJob = useJob(key, 'commit');
+  const committing = commitJob?.state === 'running';
   const changed = w.uncommitted.length;
   const showing = snapshot.compare?.from === LOCAL_CHANGES;
   const localButton = (
@@ -165,9 +169,20 @@ export function CheckoutBar({ snapshot }: { snapshot: PrSnapshot }) {
           Discard
         </Button>
       )}
-      <Button size="sm" disabled={busy !== null || changed === 0 || !w.branch} title={changed === 0 ? 'No changes to commit' : undefined} onClick={() => updateUi(key, { showCommit: true })}>
-        <Octicon name="git-commit" size={13} />
-        Commit…
+      <Button
+        size="sm"
+        disabled={busy !== null || committing || changed === 0 || !w.branch}
+        title={changed === 0 && !committing ? 'No changes to commit' : undefined}
+        onClick={() => openJobDialog(key, 'commit')}
+      >
+        {commitJob?.state === 'running' ? (
+          <JobBusy job={commitJob} />
+        ) : (
+          <>
+            <Octicon name="git-commit" size={13} />
+            Commit…
+          </>
+        )}
       </Button>
       {sync && sync.behind > 0 && (
         <Button size="sm" disabled={busy !== null || changed > 0} title={changed > 0 ? 'Commit or discard your changes first' : `Rebase your commits onto ${plural(sync.behind, 'new commit')} from GitHub`} onClick={() => run('pull', () => api.pullLocal(key))}>
@@ -189,32 +204,32 @@ export function CheckoutBar({ snapshot }: { snapshot: PrSnapshot }) {
   );
 }
 
-/** Commits every change in the checkout with a message, and pushes it too if you like (⌘↩ commits). */
+/** The message of a commit being made, for the dialog to show again if committing fails. */
+const commitMessages = new Map<string, string>();
+
+/**
+ * Commits every change in the checkout with a message, and pushes it too if you like (⌘↩ commits). It closes when you
+ * confirm; the Commit button shows the job, and a failure the pull request's banner.
+ */
 export function CommitDialog({ snapshot }: { snapshot: PrSnapshot }) {
   const key = snapshot.key;
   const w = snapshot.worktree;
-  const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState<'commit' | 'push' | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState(() => commitMessages.get(key) ?? '');
   const close = () => updateUi(key, { showCommit: false });
   const commit = (push: boolean) => {
-    if (!message.trim() || busy) return;
-    setBusy(push ? 'push' : 'commit');
-    setError(null);
-    api
-      .commitLocal(key, message)
-      .then(
-        () =>
-          push
-            ? api.pushLocal(key).catch((err: unknown) => {
-                throw new Error(`Committed, but pushing failed: ${errorText(err)}`);
-              })
-            : undefined,
-      )
-      .then(close, (err: unknown) => {
-        setError(errorText(err));
-        setBusy(null);
+    if (!message.trim()) return;
+    commitMessages.set(key, message);
+    close();
+    runJob(key, 'commit', push ? 'Committing and pushing…' : 'Committing…', async () => {
+      await api.commitLocal(key, message);
+      commitMessages.delete(key);
+      if (!push) return { text: 'Committed' };
+      // Committed already: trying again is Push in the checkout bar, not this dialog.
+      await api.pushLocal(key).catch((err: unknown) => {
+        throw new FinalJobError(`Committed, but pushing failed: ${errorText(err)}`);
       });
+      return { text: 'Committed and pushed', url: snapshot.details.url };
+    });
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
@@ -261,16 +276,15 @@ export function CommitDialog({ snapshot }: { snapshot: PrSnapshot }) {
               className="px-2.5 py-2 rounded-md bg-inset border border-line-2 text-fg text-[13px] font-sans resize-y focus:outline-none focus:border-accent"
             />
           </label>
-          {error && <ErrorBox message={error} />}
         </div>
         <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-line-2">
           <Button onClick={close}>Cancel</Button>
-          <Button disabled={!message.trim() || busy !== null} onClick={() => commit(false)}>
-            {busy === 'commit' ? 'Committing…' : 'Commit'}
+          <Button disabled={!message.trim()} onClick={() => commit(false)}>
+            Commit
           </Button>
           {w.canPush && (
-            <Button variant="primary" disabled={!message.trim() || busy !== null} onClick={() => commit(true)}>
-              {busy === 'push' ? 'Pushing…' : 'Commit and push'}
+            <Button variant="primary" disabled={!message.trim()} onClick={() => commit(true)}>
+              Commit and push
             </Button>
           )}
         </div>

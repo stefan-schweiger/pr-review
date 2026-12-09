@@ -239,6 +239,12 @@ export class SessionRegistry implements ReviewBridge {
     void claude.refresh(true);
   }
 
+  /** `claude auth login` in your terminal (Settings' terminal app), in the pull request's worktree. */
+  private async loginClaude(key: string): Promise<void> {
+    const cwd = this.session(key).current?.worktree.path ?? claudeScratchDir();
+    await openInTerminal((await this.appState.settings()).terminalApp, cwd, { PR_CLAUDE_BIN: claudeBin() }, '"$PR_CLAUDE_BIN" auth login', 'Claude · Log in');
+  }
+
   private async mcpStatus(): Promise<McpStatus> {
     const { mcpPort } = await this.appState.settings();
     const installed = process.env.PR_REVIEW_CLAUDE !== undefined || (await findTool('claude')) !== null;
@@ -689,6 +695,7 @@ export class SessionRegistry implements ReviewBridge {
       takeClaudeSession: (key) => this.claudeFor(key).takeOver(),
       claudeView: async (key) => (this.session(key).current && (await this.appState.settings()).claude.enabled ? this.claudeFor(key).view() : null),
       openClaudeIn: (key, app) => this.openClaudeIn(key, app),
+      loginClaude: (key) => this.loginClaude(key),
       hideAskMarker: (key, exchangeId) => this.claudeFor(key).hideMarker(exchangeId),
       dismissClaudeOffer: (key, exchangeId) => this.claudeFor(key).dismissOffer(exchangeId),
       newClaudeConversation: (key) => this.claudeFor(key).useSession(null),

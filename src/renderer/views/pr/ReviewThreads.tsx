@@ -5,7 +5,9 @@ import { FileIcon } from '../../components/fileIcons';
 import { Avatar, Badge, Button, cx, Icon } from '../../components/ui';
 import { threadLocation, ThreadCard } from '../../diff/ThreadCard';
 import { useFileContent } from '../../diff/useFileDiff';
+import { openJobDialog, useJob } from '../../state/jobs';
 import { focusFile, updateUi } from '../../state/ui';
+import { JobBusy } from './Jobs';
 import { isClaudeGenerated, isViewersWord } from '../../../shared/triage';
 import { markdownPreview } from '../../../shared/markdownPreview';
 
@@ -162,6 +164,7 @@ function ThreadRow({ snapshot, thread, open, onToggle }: { snapshot: PrSnapshot;
 
 /** The top of the Overview: what needs attention, grouped by who is expected to act. */
 export function ReviewThreads({ snapshot }: { snapshot: PrSnapshot }) {
+  const submitting = useJob(snapshot.key, 'submit');
   const groups = snapshot.role === 'author' ? AUTHOR_GROUPS : REVIEWER_GROUPS;
   const grouped = useMemo(() => {
     const map = new Map<ThreadGroup, ThreadView[]>(groups.map((g) => [g.id, []]));
@@ -201,8 +204,8 @@ export function ReviewThreads({ snapshot }: { snapshot: PrSnapshot }) {
             {snapshot.drafts.length} draft comment{snapshot.drafts.length === 1 ? '' : 's'} not submitted yet
           </span>
           <span className="flex-1" />
-          <Button size="sm" variant="primary" onClick={() => updateUi(snapshot.key, { showSubmit: true })}>
-            Submit review
+          <Button size="sm" variant="primary" disabled={submitting?.state === 'running'} onClick={() => openJobDialog(snapshot.key, 'submit')}>
+            {submitting?.state === 'running' ? <JobBusy job={submitting} /> : 'Submit review'}
           </Button>
         </div>
       )}

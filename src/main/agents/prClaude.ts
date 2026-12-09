@@ -500,8 +500,9 @@ export class PrClaude {
       for (const p of unread) p.state = 'waiting';
       void this.pump();
     } else if (error && !stopped) {
-      this.error = error;
-      for (const p of unread) Object.assign(p, { state: 'failed', error });
+      // The turn's own error came first (the login that expired); the process exiting over it says less.
+      this.error ??= error;
+      for (const p of unread) Object.assign(p, { state: 'failed', error: this.error });
     } else {
       // Ended after its questions were answered: they're in the session.
       this.pending = this.pending.filter((p) => p.state !== 'sent');

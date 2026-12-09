@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { asks as allAsks, CLAUDE_APPS, CLAUDE_MODES, columns, effectiveMode, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, requestLabel, type Ask } from '../../../shared/agents';
+import { asks as allAsks, CLAUDE_APPS, claudeFailure, CLAUDE_MODES, columns, effectiveMode, effortMenuItems, hasEfforts, modelChoice, modelLabel, modelMenuItems, requestLabel, type Ask } from '../../../shared/agents';
 import type { ContextMenuItem } from '../../../shared/ipc';
-import type { AgentRequest, ClaudeBackgroundTask, ClaudeMode, ClaudeModel, ClaudePermissionAsk, ClaudeView, Exchange, LineTarget, PendingRequest, PrSnapshot, TextSelection, ThreadView } from '../../../shared/model';
+import type { AgentRequest, ClaudeBackgroundTask, ClaudeFailure, ClaudeMode, ClaudeModel, ClaudePermissionAsk, ClaudeView, Exchange, LineTarget, PendingRequest, PrSnapshot, TextSelection, ThreadView } from '../../../shared/model';
 import { markdownPreview } from '../../../shared/markdownPreview';
 import { api, errorText } from '../../api';
 import { Badge, Button, cx, ErrorBox, Icon, MarkdownText, Spinner } from '../../components/ui';
@@ -244,6 +244,44 @@ function ModeButton({ prKey, view, editing, onError }: { prKey: string; view: Cl
  * A question in the session and Claude's answer: your message on the right, then Claude's on the left without a box,
  * as in Claude Desktop: what it did, its reply, the comments it added, what it offers next, and how long it worked.
  */
+/** What to tell you for each kind of Claude Code error; for the others, Claude Code's own message is all there is. */
+const FAILURE_TITLE: Record<ClaudeFailure['kind'], string | null> = {
+  login: 'Your Claude login has expired. Log in again, then ask again.',
+  limit: 'You’ve reached a Claude usage limit. Ask again once it resets.',
+  overloaded: 'Claude is busy right now. Ask again in a moment.',
+  other: null,
+};
+
+/**
+ * Claude Code couldn't answer: why, in plain words and in its own (which say when a limit resets), with what to do. Log
+ * in opens your terminal on `claude auth login`.
+ */
+function FailureCard({ prKey, failure, onAskAgain }: { prKey: string; failure: ClaudeFailure; onAskAgain?: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const title = FAILURE_TITLE[failure.kind];
+  return (
+    <div role="alert" className="flex flex-col gap-2 rounded-lg border border-del-line bg-del-subtle px-3 py-2.5">
+      <span className="text-del-strong whitespace-pre-wrap">{title ?? failure.message}</span>
+      {title && <span className="text-[11.5px] text-muted">Claude Code says: {failure.message}</span>}
+      {(failure.kind === 'login' || onAskAgain) && (
+        <span className="flex flex-wrap gap-2">
+          {failure.kind === 'login' && (
+            <Button size="sm" variant="primary" onClick={() => void api.loginClaude(prKey).catch((err: unknown) => setError(errorText(err)))}>
+              Log in
+            </Button>
+          )}
+          {onAskAgain && (
+            <Button size="sm" onClick={onAskAgain}>
+              Ask again
+            </Button>
+          )}
+        </span>
+      )}
+      {error && <span className="text-[11.5px] text-del-strong">{error}</span>}
+    </div>
+  );
+}
+
 function ExchangeView({ snapshot, view, exchange, ask, highlighted, shown }: { snapshot: PrSnapshot; view: ClaudeView; exchange: Exchange; ask: Ask; highlighted: boolean; shown: boolean }) {
   const key = snapshot.key;
   const [showActivity, setShowActivity] = useState(false);
@@ -293,6 +331,7 @@ function ExchangeView({ snapshot, view, exchange, ask, highlighted, shown }: { s
           </ul>
         )}
         {exchange.reply && <MarkdownText text={exchange.reply} className="text-comment text-fg break-words" />}
+        {exchange.failure && <FailureCard prKey={key} failure={exchange.failure} onAskAgain={latest ? () => void askClaude(key, exchange.request) : undefined} />}
         {added > 0 && (
           <span className="flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
             <span>
@@ -406,7 +445,7 @@ function PendingView({ snapshot, pending, ask, highlighted }: { snapshot: PrSnap
           Claude is reading it…
         </span>
       )}
-      {pending.error && <ErrorBox message={pending.error} />}
+      {pending.error && <FailureCard prKey={key} failure={claudeFailure(pending.error)} />}
     </div>
   );
 }
@@ -619,6 +658,8 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
   const [text, setText] = useState(() => readUnsent(draftKey) ?? '');
   useEffect(() => writeUnsent(draftKey, text), [draftKey, text]);
   const [error, setError] = useState<string | null>(null);
+  // The session's error, unless the latest answer or a question that failed shows it already.
+  const sessionError = view?.error && view.error !== view.exchanges.at(-1)?.failure?.message && !view.pending.some((p) => p.error === view.error) ? view.error : null;
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const last = view?.exchanges.at(-1);
@@ -745,10 +786,16 @@ export function ClaudeConversation({ snapshot, shown }: { snapshot: PrSnapshot; 
           </div>
         )}
       </div>
-      {(error ?? view?.error) && (
+      {error ? (
         <div className="px-3 pb-2">
-          <ErrorBox message={(error ?? view?.error)!} />
+          <ErrorBox message={error} />
         </div>
+      ) : (
+        sessionError && (
+          <div className="px-3 pb-2">
+            <FailureCard prKey={key} failure={claudeFailure(sessionError)} />
+          </div>
+        )
       )}
       <div className="px-3 pt-2.5 pb-2 border-t border-line flex flex-col gap-1.5">
         {view && <TakeSessionBox view={view} run={run} keyOf={key} keys={shown} />}

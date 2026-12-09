@@ -1,4 +1,4 @@
-import { readPrompt } from '../../shared/agents';
+import { claudeFailure, readPrompt } from '../../shared/agents';
 import type { ClaudeOffer, Exchange } from '../../shared/model';
 import { EMPTY_STREAM, foldClaudeMessage, type ClaudeStreamState } from './claudeStream';
 
@@ -43,6 +43,20 @@ function finishedInBackground(text: string): string | null {
   if (summary) return summary;
   const status = tag('status');
   return status === 'failed' ? 'Something running in the background failed' : status === 'killed' || status === 'stopped' ? 'Something running in the background was stopped' : 'Something running in the background finished';
+}
+
+/**
+ * The error Claude Code wrote into the session as a message of its own when it couldn't answer (model `<synthetic>`:
+ * “Failed to authenticate…”, “You’ve hit your limit…”), or null. Its note that a turn was cancelled isn't one.
+ */
+function claudeCodeError(message: unknown): string | null {
+  const m = message as { model?: unknown; content?: unknown } | null;
+  if (m?.model !== '<synthetic>' || !Array.isArray(m.content)) return null;
+  const text = (m.content as Block[])
+    .flatMap((b) => (b.type === 'text' && typeof b.text === 'string' ? [b.text] : []))
+    .join('\n')
+    .trim();
+  return text && text !== 'No response requested.' ? text : null;
 }
 
 /** The text of a prompt, or null for the other user messages (tool results). An image-only prompt has empty text. */
@@ -158,6 +172,7 @@ export function buildConversation(lines: readonly SessionLine[]): Exchange[] {
         activity: [],
         draftIds: [],
         offer: null,
+        failure: null,
         done: false,
       };
       exchanges.push(exchange);
@@ -167,6 +182,13 @@ export function buildConversation(lines: readonly SessionLine[]): Exchange[] {
     if (!current || (line.type !== 'assistant' && line.type !== 'user')) continue;
     const { exchange } = current;
     if (line.type === 'assistant' && line.timestamp) exchange.endedAt = line.timestamp;
+    // Claude Code's own error, in the answer's place rather than as Claude's words; a later answer means it went on.
+    const failed = line.type === 'assistant' ? claudeCodeError(line.message) : null;
+    if (failed) {
+      exchange.failure = claudeFailure(failed);
+      continue;
+    }
+    if (line.type === 'assistant' && (line.message as { model?: unknown } | null)?.model !== '<synthetic>') exchange.failure = null;
     current.state = foldClaudeMessage(current.state, line);
     states.set(exchange, current.state);
     exchange.reply = current.state.reply;

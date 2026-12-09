@@ -2,13 +2,20 @@ import { useMemo } from 'react';
 import type { PrSnapshot, ThreadView } from '../../../shared/model';
 import { api } from '../../api';
 import { Octicon } from '../../components/octicons';
-import { Segmented } from '../../components/ui';
+import { cx, Segmented } from '../../components/ui';
 import { ThreadCard } from '../../diff/ThreadCard';
 import { updateUi, usePrUi, type PrUi } from '../../state/ui';
 import { threadGroup } from './ReviewThreads';
-import { treeCompare } from './treeOrder';
+import { compareThreads, type CommentSort } from './threadOrder';
 
 type Filter = PrUi['filter'];
+
+/** The comments panel's orders, as on github.com. */
+const SORTS: { id: CommentSort; label: string }[] = [
+  { id: 'oldest', label: 'Oldest first' },
+  { id: 'newest', label: 'Newest first' },
+  { id: 'file', label: 'File and line' },
+];
 
 /** The three github.com filters as a switch; the rest live behind the filter button. */
 const PRIMARY: Filter[] = ['all', 'open', 'mine'];
@@ -36,11 +43,8 @@ export function ConversationsPanel({ snapshot }: { snapshot: PrSnapshot }) {
     () =>
       inScope
         .filter((t) => filter.match(t, snapshot))
-        .sort((a, b) => {
-          if (a.anchor.path !== b.anchor.path) return a.anchor.path === currentPath ? -1 : b.anchor.path === currentPath ? 1 : treeCompare(a.anchor.path, b.anchor.path);
-          return (a.anchor.line ?? 0) - (b.anchor.line ?? 0);
-        }),
-    [inScope, filter, snapshot, currentPath],
+        .sort(compareThreads(ui.commentSort, currentPath)),
+    [inScope, filter, snapshot, currentPath, ui.commentSort],
   );
   const prComments = snapshot.conversation.filter((c) => c.kind === 'comment').length;
 
@@ -49,6 +53,12 @@ export function ConversationsPanel({ snapshot }: { snapshot: PrSnapshot }) {
       (['reply', 'outdated', 'resolved'] as const).map((f) => ({ id: f, label: `${FILTERS[f].label} (${count(f)})`, enabled: ui.filter !== f })),
     );
     if (choice === 'reply' || choice === 'outdated' || choice === 'resolved') updateUi(key, { filter: choice });
+  };
+  const sort = SORTS.find((s) => s.id === ui.commentSort) ?? SORTS[2]!;
+  const chooseSort = async () => {
+    const choice = await api.contextMenu(SORTS.map((s) => ({ id: s.id, label: s.label, checked: s.id === ui.commentSort })));
+    const picked = SORTS.find((s) => s.id === choice);
+    if (picked) updateUi(key, { commentSort: picked.id });
   };
 
   return (
@@ -81,6 +91,18 @@ export function ConversationsPanel({ snapshot }: { snapshot: PrSnapshot }) {
           }))}
         />
         <span className="flex-1" />
+        <button
+          type="button"
+          aria-label={`Sort: ${sort.label}`}
+          title={`Sort: ${sort.label}`}
+          onClick={() => void chooseSort()}
+          className={cx(
+            'grid place-items-center w-7 h-7 rounded-md border hover:text-fg cursor-pointer',
+            ui.commentSort === 'file' ? 'border-line-2 bg-raised text-muted' : 'border-chip-on-line bg-chip-on text-fg',
+          )}
+        >
+          <Octicon name="sort-desc" size={14} />
+        </button>
         <button
           type="button"
           aria-label="More filters"

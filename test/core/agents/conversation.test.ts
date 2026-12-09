@@ -144,6 +144,17 @@ describe('buildConversation', () => {
     expect(said?.reply).toBe('The answer.');
   });
 
+  it('shows Claude Code’s own error, like an expired login, in the answer’s place rather than as Claude’s words', () => {
+    const synthetic = (text: string): SessionLine => ({ type: 'assistant', uuid: `s${++n}`, message: { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'stop_sequence' } });
+    const expired = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    const [ex] = buildConversation([user('Is it safe?'), synthetic(expired)]);
+    expect(ex).toMatchObject({ reply: '', failure: { kind: 'login', message: expired }, done: false });
+    const [went] = buildConversation([user('x'), synthetic('API Error: Your computer went to sleep mid-response.'), say('Here it is.', 'end_turn')]);
+    expect(went).toMatchObject({ reply: 'Here it is.', failure: null, done: true });
+    const [cancelled] = buildConversation([user('x'), synthetic('No response requested.')]);
+    expect(cancelled?.failure).toBeNull();
+  });
+
   it('counts an answer as finished when the next question was queued into its turn, but not one you stopped', () => {
     const [first, second] = buildConversation([user('Is it safe?'), say('Yes.'), user('Where is it set?', { isQueuedCommand: true }), say('In the seed.', 'end_turn')]);
     expect([first?.done, first?.reply, second?.done]).toEqual([true, 'Yes.', true]);

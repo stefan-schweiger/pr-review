@@ -1,5 +1,17 @@
 import type { ContextMenuItem } from './ipc';
-import type { AgentRequest, ClaudeApp, ClaudeEffort, ClaudeMode, ClaudeModel, ClaudeModelChoice, ClaudeView, LineTarget, PrSnapshot, TextSelection } from './model';
+import type { AgentRequest, ClaudeApp, ClaudeEffort, ClaudeFailure, ClaudeMode, ClaudeModel, ClaudeModelChoice, ClaudeView, LineTarget, PrSnapshot, TextSelection } from './model';
+
+/** The kind of error a message from Claude Code is (“Failed to authenticate…”, “You’ve hit your limit…”), for what to suggest. */
+export function claudeFailure(message: string): ClaudeFailure {
+  const kind = /authenticat|\/login|log ?in again|not logged in|oauth|invalid api key/i.test(message)
+    ? 'login'
+    : /overloaded/i.test(message)
+      ? 'overloaded'
+      : /\blimit\b|resets /i.test(message)
+        ? 'limit'
+        : 'other';
+  return { kind, message };
+}
 
 /** The Claude apps a pull request's session opens in, by name. */
 export const CLAUDE_APPS: Record<ClaudeApp, { name: string }> = {

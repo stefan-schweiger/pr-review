@@ -3,7 +3,9 @@ import type { PrPreview, PrSnapshot, WorktreeRemoval } from '../../../shared/mod
 import { BLOCKER_LABEL, blockerHint, canForceRemove, confirmText } from '../../../shared/labels';
 import { api, errorText } from '../../api';
 import { Avatar, Badge, Button, Icon, Label, Markdown, shortSha, Skeleton, Spinner, timeAgo } from '../../components/ui';
+import { openJobDialog, useJob } from '../../state/jobs';
 import { updateUi } from '../../state/ui';
+import { JobBusy } from './Jobs';
 import { ReviewerPicker } from './ReviewerPicker';
 import { ReviewThreads, threadGroup } from './ReviewThreads';
 import { Reactions } from '../../components/Reactions';
@@ -346,6 +348,7 @@ export function Overview({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnapshot
  * right panel (its Details icon), so they're at hand from the files too; beside the Overview while it first loads.
  */
 export function PrDetails({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnapshot | undefined }) {
+  const merging = useJob(pr.key, 'merge');
   const d = pr.details;
   const loaded = snapshot !== undefined;
   const notYet = loaded ? undefined : 'Available once the pull request has loaded';
@@ -441,9 +444,15 @@ export function PrDetails({ pr, snapshot }: { pr: PrPreview; snapshot: PrSnapsho
                   </Button>
                 )}
                 {!d.isDraft && d.viewerCan.merge && (
-                  <Button size="sm" variant="success" disabled={!loaded} title={notYet} onClick={() => updateUi(pr.key, { showMerge: true })}>
-                    <Octicon name="git-merge" size={13} />
-                    Merge…
+                  <Button size="sm" variant="success" disabled={!loaded || merging?.state === 'running'} title={notYet} onClick={() => openJobDialog(pr.key, 'merge')}>
+                    {merging?.state === 'running' ? (
+                      <JobBusy job={merging} />
+                    ) : (
+                      <>
+                        <Octicon name="git-merge" size={13} />
+                        Merge…
+                      </>
+                    )}
                   </Button>
                 )}
                 {!d.isDraft && d.viewerCan.update && (

@@ -261,15 +261,21 @@ export function Icon({ name, size = 14, className, rotate }: { name: keyof typeo
   );
 }
 
-export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
+/** An error, with a button to try again (`retryLabel`, Retry by default) and one to put it away, when given. */
+export function ErrorBox({ message, onRetry, retryLabel = 'Retry', onDismiss }: { message: string; onRetry?: () => void; retryLabel?: string; onDismiss?: () => void }) {
   return (
     <div className="flex items-start gap-2 rounded-lg border border-del-line bg-del-subtle px-3 py-2 text-del-strong">
       <Icon name="info" className="mt-0.5" />
       <span className="flex-1 whitespace-pre-wrap">{message}</span>
       {onRetry && (
         <Button size="sm" onClick={onRetry}>
-          Retry
+          {retryLabel}
         </Button>
+      )}
+      {onDismiss && (
+        <button type="button" aria-label="Dismiss" onClick={onDismiss} className="grid place-items-center w-6 h-6 rounded-md hover:bg-raised-2 cursor-pointer">
+          <Icon name="close" size={12} />
+        </button>
       )}
     </div>
   );

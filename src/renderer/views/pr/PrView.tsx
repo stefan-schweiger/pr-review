@@ -12,6 +12,8 @@ import { prView, updateUi, usePrUi, type PrViewKind } from '../../state/ui';
 import { RunsDialog, RunsIndicator } from './ActionRuns';
 import { showActionsMenu } from '../../state/quickActions';
 import { FilesView } from './FilesView';
+import { openJobDialog, useJob } from '../../state/jobs';
+import { JobBusy, JobErrors, JobNoticeToast } from './Jobs';
 import { CheckoutBar, CheckoutSwitch, CommitDialog, SwitchDialog } from './Checkout';
 import { ClaudeSessionsDialog } from './ClaudeSessions';
 import { useClaudeSettings } from '../../state/claude';
@@ -51,11 +53,18 @@ function sinceLastReview(snapshot: PrSnapshot): { text: string; action: string; 
 function MergeButton({ snapshot }: { snapshot: PrSnapshot }) {
   const [busy, setBusy] = useState(false);
   const key = snapshot.key;
+  const job = useJob(key, 'merge');
   if (!snapshot.details.isDraft) {
     return (
-      <Button onClick={() => updateUi(key, { showMerge: true })} title="Merge this pull request: the branch's rules, the merge method and the commit message">
-        <Octicon name="git-merge" size={14} className="text-done" />
-        Merge…
+      <Button disabled={job?.state === 'running'} onClick={() => openJobDialog(key, 'merge')} title="Merge this pull request: the branch's rules, the merge method and the commit message">
+        {job?.state === 'running' ? (
+          <JobBusy job={job} />
+        ) : (
+          <>
+            <Octicon name="git-merge" size={14} className="text-done" />
+            Merge…
+          </>
+        )}
       </Button>
     );
   }
@@ -84,6 +93,7 @@ function Header({ pr, snapshot, view }: { pr: PrPreview; snapshot: PrSnapshot | 
   const since = snapshot ? sinceLastReview(snapshot) : null;
   // Draft comments and drafted replies: what goes out with the review.
   const drafts = (snapshot?.drafts.length ?? 0) + (snapshot?.replyDrafts.length ?? 0);
+  const submitting = useJob(key, 'submit');
   return (
     // The views are chosen in the strip of icons on the left; here the title, Review · Contribute in the middle, and the
     // buttons for the view you're in.
@@ -127,9 +137,20 @@ function Header({ pr, snapshot, view }: { pr: PrPreview; snapshot: PrSnapshot | 
           </Button>
         )}
         {snapshot && view === 'overview' && d.state === 'OPEN' && (d.isDraft ? d.viewerCan.update : d.viewerCan.merge) && <MergeButton snapshot={snapshot} />}
-        <Button variant="primary" disabled={!snapshot} title={snapshot ? undefined : 'Available once the pull request has loaded'} onClick={() => updateUi(key, { showSubmit: true })}>
-          Submit review
-          {drafts > 0 && <span className="px-1.5 rounded-full bg-black/20 text-[11.5px]">{drafts} draft{drafts === 1 ? '' : 's'}</span>}
+        <Button
+          variant="primary"
+          disabled={!snapshot || submitting?.state === 'running'}
+          title={snapshot ? undefined : 'Available once the pull request has loaded'}
+          onClick={() => openJobDialog(key, 'submit')}
+        >
+          {submitting?.state === 'running' ? (
+            <JobBusy job={submitting} />
+          ) : (
+            <>
+              Submit review
+              {drafts > 0 && <span className="px-1.5 rounded-full bg-black/20 text-[11.5px]">{drafts} draft{drafts === 1 ? '' : 's'}</span>}
+            </>
+          )}
         </Button>
       </div>
     </div>
@@ -223,7 +244,7 @@ export function PrView({ prKey, active }: { prKey: string; active: boolean }) {
 
   const view = prView(ui);
   return (
-    <div className="h-full flex flex-col">
+    <div className="relative h-full flex flex-col">
       <Header pr={pr} snapshot={snapshot} view={view} />
       {snapshot && <CheckoutBar snapshot={snapshot} />}
       {error && (
@@ -231,6 +252,7 @@ export function PrView({ prKey, active }: { prKey: string; active: boolean }) {
           <ErrorBox message={error} onRetry={() => void (snapshot ? api.refreshPr(prKey) : retryPr(prKey))} />
         </div>
       )}
+      <JobErrors prKey={prKey} />
       <div className="flex-1 min-h-0">
         {/* Every view sits in the pull request's frame (the strips of icons, the right panel), from the start: what needs
             the checkout shows as loading until it's there. */}
@@ -251,6 +273,7 @@ export function PrView({ prKey, active }: { prKey: string; active: boolean }) {
       {snapshot && ui.showClaudeSessions && <ClaudeSessionsDialog snapshot={snapshot} />}
       {snapshot && ui.showMerge && <MergeDialog snapshot={snapshot} />}
       {ui.showRuns && <RunsDialog prKey={prKey} />}
+      <JobNoticeToast prKey={prKey} />
     </div>
   );
 }

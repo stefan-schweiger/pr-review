@@ -175,6 +175,8 @@ export interface Api {
   claudeView(key: string): Promise<ClaudeView | null>;
   /** Opens the PR's session in Claude Desktop or Claude Code (a terminal); the same session every time. */
   openClaudeIn(key: string, app: ClaudeApp): Promise<void>;
+  /** Opens your terminal on `claude auth login`, to sign Claude Code in again after its login expired. */
+  loginClaude(key: string): Promise<void>;
   /** Removes a line question's marker from the diff for good; the question stays in the session. */
   hideAskMarker(key: string, exchangeId: string): Promise<void>;
   /** Declines the choices Claude offered after an exchange (a choice that sends nothing, like "No"). */
@@ -307,6 +309,7 @@ export const API_METHODS = [
   'takeClaudeSession',
   'claudeView',
   'openClaudeIn',
+  'loginClaude',
   'hideAskMarker',
   'dismissClaudeOffer',
   'chooseClaudeModel',

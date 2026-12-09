@@ -275,8 +275,11 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
         );
       }
       return text(
-        // Not “end your turn without another word”: Claude took that as text to write, “[Ended turn with no further output]”.
-        'Shown as buttons under your answer; the choice the user clicks arrives as their next message. If your reply doesn’t answer the user’s question in full yet, answer it now. Don’t describe the buttons.',
+        // Claude offers before it writes any text, with its answer only in its thinking, and then judges “have I answered?”
+        // by that thinking: an “if you haven’t answered yet” got one-line recaps, and “end your turn without another word”
+        // the line “[Ended turn with no further output]”. Said plainly, with no condition, it wrote the full answer in all
+        // 6 runs tried with Claude Code; in none of 24 runs did it write text before the call, so nothing is said twice (#23).
+        'Shown as buttons under your answer; the choice the user clicks arrives as their next message. The user hasn’t seen your answer yet: only the text you write is shown, not your thinking. Write your full answer now, as text. Don’t describe the buttons.',
       );
     },
   );

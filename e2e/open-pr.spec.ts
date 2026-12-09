@@ -59,6 +59,9 @@ function makeFixture(): Fixture {
   return { root, base, v1, v2 };
 }
 
+/** A test can hold the next review submission until it says so, then let it through (null) or fail it with a message. */
+const hold: { submit: Promise<string | null> | null } = { submit: null };
+
 function mockGitHub(fx: Fixture, received: { query: string; vars: Record<string, unknown> }[]): Server {
   const comment = (id: string, body: string, original: string, hunk: string) => ({
     id,
@@ -132,7 +135,10 @@ function mockGitHub(fx: Fixture, received: { query: string; vars: Record<string,
       }
       const body = JSON.parse(raw || '{}') as { query: string; variables: Record<string, unknown> };
       received.push({ query: body.query, vars: body.variables });
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: data(body.query) }));
+      const respond = (error: string | null) =>
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(error ? { errors: [{ message: error }] } : { data: data(body.query) }));
+      if (hold.submit && body.query.includes('submitPullRequestReview(')) void hold.submit.then(respond);
+      else respond(null);
     });
   });
 }
@@ -174,6 +180,15 @@ const answers = new Map();
 async function answer(prompt) {
   out({ type: 'system', subtype: 'init', session_id: sid });
   record('user', { role: 'user', content: prompt });
+  // When its login has expired, Claude Code writes the error as a message of its own, fails the turn and exits.
+  if (/Pretend the login expired/.test(prompt)) {
+    const said = 'Failed to authenticate: OAuth session expired and could not be refreshed';
+    const message = { model: '<synthetic>', role: 'assistant', content: [{ type: 'text', text: said }], stop_reason: 'stop_sequence' };
+    record('assistant', message);
+    out({ type: 'assistant', error: 'authentication_failed', message });
+    out({ type: 'result', subtype: 'success', is_error: true, result: said, session_id: sid });
+    process.exit(1);
+  }
   // Asked to run the checks, it asks first (as in Manual mode), and goes by the answer.
   if (/Run the checks/.test(prompt)) {
     const reply = await new Promise((resolve) => {
@@ -334,7 +349,9 @@ test('opens a PR into a worktree, re-anchors an outdated thread and submits a re
   await expect(win.getByRole('dialog', { name: 'Submit your review' })).toBeVisible();
   await win.getByLabel('Summary').fill('Two small things.');
   await win.getByRole('dialog').getByRole('button', { name: 'Submit review' }).click();
-  await expect(win.getByRole('dialog', { name: 'Submit your review' })).toBeHidden({ timeout: 20_000 });
+  // The dialog closes as you confirm; a notice says when GitHub has the review.
+  await expect(win.getByRole('dialog', { name: 'Submit your review' })).toBeHidden();
+  await expect(win.getByRole('status').filter({ hasText: 'Review submitted' })).toBeVisible({ timeout: 20_000 });
 
   const thread = received.find((r) => r.query.includes('addPullRequestReviewThread('));
   expect(thread?.vars).toMatchObject({ reviewId: 'R1', path: 'src/calc.ts', line: 8, side: 'RIGHT', body: 'Discount should come from config.' });
@@ -360,7 +377,8 @@ test('an agent adds a draft over MCP: it is in your review right away and goes o
   await expect(dialog).toContainText('Local draft · from Codex');
   const before = received.length;
   await dialog.getByRole('button', { name: /^Submit review/ }).click();
-  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => received.slice(before).some((r) => r.query.includes('submitPullRequestReview(')), { timeout: 20_000 }).toBe(true);
   const posted = received.slice(before).find((r) => r.query.includes('addPullRequestReviewThread('));
   expect(posted?.vars).toMatchObject({ path: 'src/calc.ts', line: 8, body: 'Read the rate from config.' });
   await expect(win.getByText('Draft · from Codex', { exact: true })).toBeHidden();
@@ -389,7 +407,8 @@ test('an agent replies in a review thread and marks it to resolve over MCP: both
   await expect(dialog.getByRole('region', { name: /Resolved when you submit/ })).toContainText('Marked by Codex');
   const before = received.length;
   await dialog.getByRole('button', { name: 'Submit review (1)' }).click();
-  await expect(dialog).toBeHidden({ timeout: 20_000 });
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => received.slice(before).some((r) => r.query.includes('resolveReviewThread(')), { timeout: 20_000 }).toBe(true);
   const sent = received.slice(before);
   const order = (name: string) => sent.findIndex((r) => r.query.includes(`${name}(`));
   expect(sent[order('addPullRequestReviewThreadReply')]?.vars).toMatchObject({ threadId: 'T_outdated', reviewId: 'R1', body: 'Negative items are rejected now.' });
@@ -397,6 +416,55 @@ test('an agent replies in a review thread and marks it to resolve over MCP: both
   expect(order('addPullRequestReviewThreadReply')).toBeLessThan(order('submitPullRequestReview'));
   expect(order('submitPullRequestReview')).toBeLessThan(order('resolveReviewThread'));
   await expect(thread.getByText('Draft reply · from Codex', { exact: true })).toBeHidden();
+});
+
+test('Submit review closes as you confirm: its button shows the job, and a failure opens the review again with what you wrote', async () => {
+  let answer: (error: string | null) => void = () => undefined;
+  hold.submit = new Promise((resolve) => (answer = resolve));
+  const header = win.getByRole('button', { name: /Submit review|Submitting review/ }).first();
+  await header.click();
+  const dialog = win.getByRole('dialog', { name: 'Submit your review' });
+  await dialog.getByLabel('Summary').fill('Looks fine.');
+  await dialog.getByRole('radio', { name: /Approve/ }).check();
+  await dialog.getByRole('button', { name: /^Submit review/ }).click();
+  await expect(dialog).toBeHidden();
+  await expect(header).toHaveText('Submitting review…');
+  await expect(header).toBeDisabled();
+
+  answer('Pull request is locked');
+  hold.submit = null;
+  const banner = win.getByText('GitHub: Pull request is locked');
+  await expect(banner).toBeVisible({ timeout: 20_000 });
+  await expect(header).toBeEnabled();
+  await win.getByRole('button', { name: 'Open the review' }).click();
+  await expect(banner).toBeHidden();
+  await expect(dialog.getByLabel('Summary')).toHaveValue('Looks fine.');
+  await expect(dialog.getByRole('radio', { name: /Approve/ })).toBeChecked();
+  await dialog.getByRole('button', { name: /^Submit review/ }).click();
+  await expect(win.getByRole('status').filter({ hasText: 'Review submitted' })).toBeVisible({ timeout: 20_000 });
+  expect(received.findLast((r) => r.query.includes('submitPullRequestReview('))?.vars).toMatchObject({ event: 'APPROVE', body: 'Looks fine.' });
+});
+
+test('the comments panel sorts by file and line, or oldest or newest first', async () => {
+  const sort = win.getByRole('button', { name: /^Sort: / });
+  if (!(await sort.isVisible())) await win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Comments/ }).click();
+  await expect(sort).toHaveAccessibleName('Sort: File and line');
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('api:contextMenu');
+    ipcMain.handle('api:contextMenu', () => 'oldest');
+  });
+  await sort.click();
+  await expect(sort).toHaveAccessibleName('Sort: Oldest first');
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('api:contextMenu');
+    ipcMain.handle('api:contextMenu', () => 'file');
+  });
+  await sort.click();
+  await expect(sort).toHaveAccessibleName('Sort: File and line');
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('api:contextMenu');
+    ipcMain.handle('api:contextMenu', () => null);
+  });
 });
 
 test('asking Claude about a line: the line gets a marker, the answer is in the side panel, its comment a draft', async () => {
@@ -852,6 +920,22 @@ test('New conversation starts the Claude conversation over; an earlier session c
   expect(forked).not.toBe(before.sessionId);
 });
 
+test('when Claude Code’s login has expired, the answer says so, with Log in and Ask again, not “exit code 1”', async () => {
+  const panel = win.getByRole('region', { name: 'Claude' });
+  if (!(await panel.isVisible())) await win.getByRole('navigation', { name: 'Side panels' }).getByRole('button', { name: /^Claude\b/ }).click();
+  const box = panel.getByRole('textbox', { name: 'Ask Claude' });
+  await box.fill('Pretend the login expired');
+  await box.press('Enter');
+  const card = panel.getByRole('alert').filter({ hasText: 'Your Claude login has expired. Log in again, then ask again.' });
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(card).toContainText('Claude Code says: Failed to authenticate: OAuth session expired');
+  // Log in opens a terminal: here it's only checked to be there.
+  await expect(card.getByRole('button', { name: 'Log in' })).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Ask again' })).toBeVisible();
+  await expect(panel.getByText(/exit code/)).toHaveCount(0);
+  await expect(panel.getByRole('alert')).toHaveCount(1);
+});
+
 test('Collapse all and Expand all fold the file tree and the search results; a new comment takes the focus; a reply box grows with its text', async () => {
   const tree = win.locator('[data-sidebar]');
   const folders = tree.locator('nav[aria-label="Files"] button[aria-expanded]:not([aria-label])');
@@ -1049,7 +1133,8 @@ test('contributing on the branch: your edits show as they happen and under Local
   await expect(dialog.getByRole('list', { name: 'Files to commit' })).toContainText('src/calc.ts');
   await dialog.getByLabel('Message').fill('Clamp in the caller too');
   await dialog.getByRole('button', { name: 'Commit and push' }).click();
-  await expect(dialog).toHaveCount(0, { timeout: 15_000 });
+  await expect(dialog).toHaveCount(0);
+  await expect(win.getByRole('status').filter({ hasText: 'Committed and pushed' })).toBeVisible({ timeout: 15_000 });
   const pushed = execFileSync('git', ['--git-dir', join(fx.root, 'remote.git'), 'log', '-1', '--format=%s', 'feature'], { encoding: 'utf8' }).trim();
   expect(pushed).toBe('Clamp in the caller too');
 
@@ -1084,6 +1169,8 @@ test('with Hide viewed on, a file marked viewed goes away, also the one you went
 test('a window reopened from the Dock shows the pull request that was open', async () => {
   // macOS keeps the app (and the pull request's session) running when the last window closes; elsewhere it quits.
   test.skip(process.platform !== 'darwin', 'Closing the last window quits the app outside macOS.');
+  // The pull request opens again as you left it: here, Unified.
+  await win.getByRole('group', { name: 'Diff layout' }).getByRole('button', { name: 'Unified' }).click();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
   await expect.poll(() => app.windows().length).toBe(0);
   const reopened = app.waitForEvent('window');
@@ -1092,4 +1179,5 @@ test('a window reopened from the Dock shows the pull request that was open', asy
   // The restored tab opens a session that already exists, so no new snapshot event comes: the page has to ask for it.
   await expect(win.getByRole('heading', { name: 'Apply loyalty discount' })).toBeVisible({ timeout: 20_000 });
   await expect(win.getByText('Opening pull request…')).toBeHidden();
+  await expect(win.getByRole('group', { name: 'Diff layout' }).getByRole('button', { name: 'Unified' })).toHaveAttribute('aria-pressed', 'true');
 });

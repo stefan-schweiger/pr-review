@@ -3,6 +3,7 @@ import { MERGE_METHODS, mergeRules, mergeVerdict, type MergeRule } from '../../s
 import type { CommitMessage, MergeInfo, MergeInput, MergeMethod, PrSnapshot } from '../../shared/model';
 import { api, errorText } from '../api';
 import { Button, cx, ErrorBox, Icon, Spinner } from '../components/ui';
+import { runJob } from '../state/jobs';
 import { updateUi } from '../state/ui';
 
 const DELETE_BRANCH_KEY = 'merge-delete-branch';
@@ -87,14 +88,13 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [busy, close]);
 
-  /** Runs a change on GitHub; `done` closes the dialog after it, otherwise the merge state is read again. */
-  const run = async (label: string, change: () => Promise<void>, done: boolean) => {
+  /** Runs a step that keeps the dialog open (sync, update the branch…), then reads the merge state again. */
+  const run = async (label: string, change: () => Promise<void>) => {
     setBusy(label);
     setError(null);
     try {
       await change();
-      if (done) close();
-      else await load();
+      await load();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -114,7 +114,14 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
   const submit = () => {
     if (!info || !method || !action) return;
     const input: MergeInput = { action, method, message, deleteBranch: action === 'merge' && info.deleteBranch === 'optional' && deleteBranch };
-    void run(action === 'merge' ? 'Merging…' : action === 'queue' ? 'Adding to the merge queue…' : 'Turning on auto-merge…', () => api.mergePr(key, input), true);
+    // The dialog closes; the Merge button shows the job, and a failure the pull request's banner.
+    close();
+    const [busyLabel, doneText] =
+      action === 'merge' ? ['Merging…', 'Merged'] : action === 'queue' ? ['Adding to the merge queue…', 'Added to the merge queue'] : ['Turning on auto-merge…', 'Auto-merge is on'];
+    runJob(key, 'merge', busyLabel, async () => {
+      await api.mergePr(key, input);
+      return { text: doneText, url: snapshot.details.url };
+    });
   };
 
   const label = !method
@@ -153,7 +160,7 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
                   <span className="flex-1 text-fg leading-snug">
                     The branch has commits you haven’t seen here yet. Sync to review them: merging uses the head shown in the app ({snapshot.details.headRefOid.slice(0, 7)}), so GitHub would refuse.
                   </span>
-                  <Button size="sm" disabled={busy !== null} onClick={() => void run('Syncing…', () => api.refreshPr(key), false)}>
+                  <Button size="sm" disabled={busy !== null} onClick={() => void run('Syncing…', () => api.refreshPr(key))}>
                     Sync
                   </Button>
                 </div>
@@ -167,10 +174,10 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
                     <span className="flex-1 text-fg">{r.text}</span>
                     {info.mergeStateStatus === 'BEHIND' && r.text.startsWith('The branch is behind') && info.canUpdateBranch && (
                       <>
-                        <Button size="sm" disabled={busy !== null} onClick={() => void run('Updating the branch…', () => api.updateBranch(key, 'MERGE'), false)}>
+                        <Button size="sm" disabled={busy !== null} onClick={() => void run('Updating the branch…', () => api.updateBranch(key, 'MERGE'))}>
                           Update with merge commit
                         </Button>
-                        <Button size="sm" disabled={busy !== null} onClick={() => void run('Updating the branch…', () => api.updateBranch(key, 'REBASE'), false)}>
+                        <Button size="sm" disabled={busy !== null} onClick={() => void run('Updating the branch…', () => api.updateBranch(key, 'REBASE'))}>
                           Rebase
                         </Button>
                       </>
@@ -185,7 +192,7 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
                     {info.autoMerge.enabled.by ? ` (turned on by ${info.autoMerge.enabled.by})` : ''}.
                   </span>
                   {info.autoMerge.canDisable && (
-                    <Button size="sm" disabled={busy !== null} onClick={() => void run('Turning off auto-merge…', () => api.disableAutoMerge(key), false)}>
+                    <Button size="sm" disabled={busy !== null} onClick={() => void run('Turning off auto-merge…', () => api.disableAutoMerge(key))}>
                       Turn off
                     </Button>
                   )}
@@ -274,11 +281,11 @@ export function MergeDialog({ snapshot }: { snapshot: PrSnapshot }) {
             Cancel
           </Button>
           {verdict === 'draft' && snapshot.details.viewerCan.update ? (
-            <Button variant="primary" disabled={busy !== null} onClick={() => void run('Marking it ready for review…', () => api.setPrDraft(key, false), false)}>
+            <Button variant="primary" disabled={busy !== null} onClick={() => void run('Marking it ready for review…', () => api.setPrDraft(key, false))}>
               Ready for review
             </Button>
           ) : verdict === 'checking' ? (
-            <Button disabled={busy !== null} onClick={() => void run('Checking…', load, false)}>
+            <Button disabled={busy !== null} onClick={() => void run('Checking…', load)}>
               Check again
             </Button>
           ) : (

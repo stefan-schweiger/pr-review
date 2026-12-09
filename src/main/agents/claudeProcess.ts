@@ -160,6 +160,9 @@ export const promptLine = (sessionId: string, prompt: string): string =>
 export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
   const child = spawn(claudeBin(), claudeArgs(o), { cwd: o.cwd, env: { ...process.env, ...o.env }, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
+  // Claude Code's own error in this turn (an expired login, a usage limit), in its words: what the turn and the process
+  // end with, rather than “exit code 1”.
+  let apiError: string | null = null;
   // Background tasks a subagent started: their end goes to that subagent, not to a turn of the conversation.
   const nested = new Set<string>();
   // What Claude asked and waits for: the tool's input goes back with an Allow.
@@ -178,13 +181,23 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
       status?: string;
       request_id?: string;
       request?: PermissionRequest & { subtype?: string };
+      /** On an assistant message Claude Code wrote itself because the API failed: what failed. */
+      error?: string;
+      message?: { content?: { type?: string; text?: string }[] };
     };
     try {
       msg = JSON.parse(line) as typeof msg;
     } catch {
       return;
     }
-    if (msg.type === 'system' && msg.subtype === 'init') o.onTurn();
+    if (msg.type === 'system' && msg.subtype === 'init') {
+      apiError = null;
+      o.onTurn();
+    }
+    if (msg.type === 'assistant' && msg.error && apiError === null) {
+      const said = (msg.message?.content ?? []).flatMap((b) => (b.type === 'text' && b.text ? [b.text.trim()] : [])).join('\n');
+      apiError = said || `Claude Code couldn’t answer (${msg.error.replace(/_/g, ' ')}).`;
+    }
     if (msg.type === 'control_request' && msg.request?.subtype === 'can_use_tool' && msg.request_id) {
       asked.set(msg.request_id, msg.request.input ?? {});
       o.onPermission(permissionAsk(msg.request_id, msg.request, o.cwd));
@@ -207,7 +220,7 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
     if (msg.type !== 'result') return;
     const failed = msg.is_error === true || (msg.subtype !== undefined && msg.subtype !== 'success');
     const windows = Object.values(msg.modelUsage ?? {}).flatMap((u) => (typeof u.contextWindow === 'number' ? [u.contextWindow] : []));
-    o.onResult(failed ? msg.result || msg.errors?.join('\n') || `Claude stopped (${msg.subtype ?? 'error'}).` : null, windows.length > 0 ? Math.max(...windows) : undefined);
+    o.onResult(failed ? apiError || msg.result || msg.errors?.join('\n') || `Claude stopped (${msg.subtype ?? 'error'}).` : null, windows.length > 0 ? Math.max(...windows) : undefined);
   });
   child.stderr.on('data', (chunk: Buffer) => {
     stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_LIMIT);
@@ -221,7 +234,7 @@ export function startClaude(o: ClaudeProcessOptions): ClaudeProcess {
       resolve(error);
     };
     child.on('error', (err: NodeJS.ErrnoException) => end(err.code === 'ENOENT' ? 'Claude Code (the claude command) is not installed, or not on the PATH.' : err.message));
-    child.on('close', (code, signal) => end(code === 0 || signal === 'SIGTERM' ? null : stderr.trim() || `Claude Code stopped with exit code ${code ?? signal ?? 'unknown'}.`));
+    child.on('close', (code, signal) => end(code === 0 || signal === 'SIGTERM' ? null : apiError || stderr.trim() || `Claude Code stopped with exit code ${code ?? signal ?? 'unknown'}.`));
   });
   return {
     send: (prompt) => void child.stdin.write(promptLine(o.sessionId, prompt)),
