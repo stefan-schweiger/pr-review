@@ -4,9 +4,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { asks as allAsks, type Ask } from '../../shared/agents';
 import { LOCAL_CHANGES, type DiffSide, type Draft, type FileEntry, type PrSnapshot, type ThreadView } from '../../shared/model';
 import { showLocalChanges } from '../views/pr/Checkout';
-import { api } from '../api';
 import { Badge, Button, cx, Icon, Spinner } from '../components/ui';
-import { openFileTab, requestComposer, updateUi, usePrefs, usePrUi, type ComposerTarget } from '../state/ui';
+import { markViewed, openFileTab, requestComposer, updateUi, usePrefs, usePrUi, type ComposerTarget } from '../state/ui';
 import { unsentKey } from '../state/unsent';
 import { FileIcon } from '../components/fileIcons';
 import { showFileMenu } from '../components/fileMenu';
@@ -402,7 +401,7 @@ export function FileSection({ snapshot, file, threadCount }: { snapshot: PrSnaps
             type="checkbox"
             checked={viewed}
             onChange={() => {
-              void api.setViewed(key, [file.path], !viewed);
+              void markViewed(key, [file.path], !viewed);
               setCollapsed(!viewed);
             }}
             style={{ accentColor: 'var(--c-accent)' }}

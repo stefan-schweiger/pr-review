@@ -6,7 +6,7 @@ import { FileIcon, FolderIcon } from '../../components/fileIcons';
 import { showFileMenu } from '../../components/fileMenu';
 import { cx, Icon, Segmented } from '../../components/ui';
 import { markdownPreview } from '../../../shared/markdownPreview';
-import { focusFile, openFileTab, setPrefs, updateUi, usePrefs, usePrUi } from '../../state/ui';
+import { focusFile, markViewed, openFileTab, setPrefs, updateUi, usePrefs, usePrUi } from '../../state/ui';
 import { closestInTree, foldersOf } from './treeOrder';
 
 interface Node {
@@ -267,7 +267,7 @@ export function FileTree({ snapshot }: { snapshot: PrSnapshot }) {
                     type="checkbox"
                     aria-label={`Mark all files in ${r.label} as viewed`}
                     checked={allViewed}
-                    onChange={() => void api.setViewed(key, viewable, !allViewed)}
+                    onChange={() => void markViewed(key, viewable, !allViewed)}
                     className={VIEWED_BOX}
                     style={{ accentColor: 'var(--c-accent)' }}
                   />
@@ -354,7 +354,7 @@ export function FileTree({ snapshot }: { snapshot: PrSnapshot }) {
                       type="checkbox"
                       aria-label={`Mark ${r.path} as viewed`}
                       checked={e.viewed === 'VIEWED'}
-                      onChange={() => void api.setViewed(key, [r.path], e.viewed !== 'VIEWED')}
+                      onChange={() => void markViewed(key, [r.path], e.viewed !== 'VIEWED')}
                       className={VIEWED_BOX}
                       style={{ accentColor: 'var(--c-accent)' }}
                     />

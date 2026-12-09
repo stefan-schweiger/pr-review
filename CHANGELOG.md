@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **Hide viewed hides a file you mark viewed every time** ([#26](https://github.com/stefan-schweiger/pr-review/issues/26)). The file you last went to (from the file tree, J and K, a comment or Claude’s answer) stayed listed, folded, while the others went away.
+
 ## 0.5.0
 
 - **Expand all and Collapse all** in the header of the Files and Search panels open or fold every folder of the file tree, or every search result, at once ([#18](https://github.com/stefan-schweiger/pr-review/issues/18)). In All files, Expand all opens the folders with changes, as the tree starts: all of them would list the whole repository. In Search they take the place of the Expand all / Collapse all text beside the results count.

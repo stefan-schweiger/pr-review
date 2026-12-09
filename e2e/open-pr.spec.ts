@@ -1060,6 +1060,27 @@ test('contributing on the branch: your edits show as they happen and under Local
   await expect(win.locator('footer')).toContainText('reviewing at');
 });
 
+test('with Hide viewed on, a file marked viewed goes away, also the one you went to', async () => {
+  // Files toggles the tree: only when it's not already showing.
+  const tree = win.locator('[data-sidebar]');
+  if (!(await tree.getByRole('navigation', { name: 'Files' }).isVisible())) {
+    await win.getByRole('navigation', { name: 'Overview, files and commits' }).getByRole('button', { name: 'Files', exact: true }).click();
+  }
+  const box = tree.getByRole('checkbox', { name: 'Mark src/calc.ts as viewed' });
+  if (await box.isChecked()) await box.uncheck();
+  await expect(box).not.toBeChecked();
+  await tree.getByRole('button', { name: /Hide viewed/ }).click();
+  // Going to a file lists it while Hide viewed is on, even viewed, so the jump has something to show; marking it viewed ends that.
+  await tree.getByRole('navigation', { name: 'Files' }).getByText('calc.ts', { exact: true }).click();
+  const section = win.getByRole('region', { name: 'src/calc.ts' });
+  // A click, not check(): the box goes away with its file before check() can see it checked.
+  await section.getByRole('checkbox', { name: 'Viewed' }).click();
+  await expect(section).toHaveCount(0);
+  await expect(win.getByText('1 viewed file hidden')).toBeVisible();
+  await win.getByRole('button', { name: 'show', exact: true }).click();
+  await expect(section).toBeVisible();
+});
+
 test('a window reopened from the Dock shows the pull request that was open', async () => {
   // macOS keeps the app (and the pull request's session) running when the last window closes; elsewhere it quits.
   test.skip(process.platform !== 'darwin', 'Closing the last window quits the app outside macOS.');

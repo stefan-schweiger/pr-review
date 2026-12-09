@@ -161,7 +161,7 @@ function AllChanges({ snapshot }: { snapshot: PrSnapshot }) {
   // In the file tree's order (at each level folders first, then files), so the diffs follow the tree.
   const sorted = useMemo(() => [...snapshot.files].sort((a, b) => treeCompare(a.path, b.path)), [snapshot.files]);
   const commented = useMemo(() => (prefs.onlyCommented ? commentedPaths(snapshot, prefs.hideResolved) : null), [snapshot, prefs.onlyCommented, prefs.hideResolved]);
-  const afterViewed = prefs.hideViewed ? sorted.filter((f) => f.viewed !== 'VIEWED' || f.path === ui.focusPath) : sorted;
+  const afterViewed = prefs.hideViewed ? sorted.filter((f) => f.viewed !== 'VIEWED' || (f.path === ui.focusPath && !ui.focusMarkedViewed)) : sorted;
   const hiddenViewed = sorted.length - afterViewed.length;
   const files = commented ? afterViewed.filter((f) => commented.has(f.path) || f.path === ui.focusPath) : afterViewed;
   const hiddenUncommented = afterViewed.length - files.length;

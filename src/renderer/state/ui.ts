@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { api } from '../api';
 import type { CheckoutMode, CodeSearchQuery } from '../../shared/model';
 import { hasUnsavedText, unsentKey, type ComposerTarget } from './unsent';
 import { moveToSlot } from './reorder';
@@ -38,6 +39,8 @@ export interface PrUi {
   focusElement: string | null;
   /** Bumped by every jump, so selecting the same file again scrolls back to it. */
   focusSeq: number;
+  /** The file you went to (`focusPath`) has been marked viewed since: Hide viewed hides it again, like any other. */
+  focusMarkedViewed: boolean;
   collapsed: Record<string, boolean>;
   /** File tree folders opened or closed by hand; the rest follow `foldAll`, or else the tree's default. */
   folders: Record<string, boolean>;
@@ -104,6 +107,7 @@ const DEFAULT_UI: PrUi = {
   focusThread: null,
   focusElement: null,
   focusSeq: 0,
+  focusMarkedViewed: false,
   collapsed: {},
   folders: {},
   foldAll: null,
@@ -287,7 +291,16 @@ export function requestComposer(key: string, next: ComposerTarget | null): void 
 export function focusFile(key: string, path: string, threadId: string | null = null, elementId: string | null = null): void {
   // Going to a thread selects it (highlighted, and what the Claude box asks about), even when it was already the one.
   if (threadId) setViewContext(key, { kind: 'thread', threadId });
-  updateUi(key, (ui) => ({ activeContent: 'changes', focusPath: path, focusThread: threadId, focusElement: elementId, focusSeq: ui.focusSeq + 1, view: 'files', ...leaveCommits(ui) }));
+  updateUi(key, (ui) => ({ activeContent: 'changes', focusPath: path, focusThread: threadId, focusElement: elementId, focusSeq: ui.focusSeq + 1, focusMarkedViewed: false, view: 'files', ...leaveCommits(ui) }));
+}
+
+/**
+ * Marks files viewed or not viewed. Hide viewed still lists the file you went to, so the jump has something to show;
+ * marking that file viewed ends it, so it goes like any other.
+ */
+export function markViewed(key: string, paths: string[], viewed: boolean): Promise<void> {
+  if (viewed) updateUi(key, (ui) => (ui.focusPath && paths.includes(ui.focusPath) ? { focusMarkedViewed: true } : {}));
+  return api.setViewed(key, paths, viewed);
 }
 
 export interface ViewPrefs {
