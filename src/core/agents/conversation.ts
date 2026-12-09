@@ -25,11 +25,18 @@ type Block = { type?: string; text?: unknown; content?: unknown; name?: unknown;
  */
 const COMMAND = /^(?:<[a-z][\w-]*>|\[Request interrupted by user)/;
 
+/** A message Claude Code passes on from a subagent or another Claude session, which it puts in the session as a prompt. */
+const AGENT_MESSAGE = /^(?:[^\n<]*\n)?<agent-message[\s>]/;
+
 /**
- * Claude Code's note that something Claude started in the background (a subagent, a shell command) has ended, which it
- * puts in the session as a prompt and Claude answers. Its summary, for the exchange's list of what Claude did.
+ * Claude Code's note that something Claude started in the background (a subagent, a shell command) has ended, or a
+ * subagent's report, which it puts in the session as a prompt and Claude answers. Its summary, for the exchange's list
+ * of what Claude did.
  */
 function finishedInBackground(text: string): string | null {
+  // A subagent's report, or a message from another Claude session: `<agent-message from="…">`, alone or after a line
+  // that says where it's from.
+  if (AGENT_MESSAGE.test(text)) return text.includes('[Subagent hand-back]') ? 'A subagent reported back' : 'Another Claude session sent a message';
   if (!text.startsWith('<task-notification>')) return null;
   const tag = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim() ?? '';
   const summary = tag('summary');
@@ -177,5 +184,8 @@ export function buildConversation(lines: readonly SessionLine[]): Exchange[] {
     }
     if (line.type === 'assistant' && (line.message as { stop_reason?: unknown } | null)?.stop_reason === 'end_turn') exchange.done = true;
   }
+  // An answer Claude wrote only in its thinking, as Claude Desktop shows it: once the turn is over, so it's never
+  // reasoning still under way.
+  for (const exchange of exchanges) if (exchange.done && !exchange.reply) exchange.reply = states.get(exchange)?.thinking ?? '';
   return exchanges;
 }

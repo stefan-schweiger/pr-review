@@ -2,6 +2,8 @@
 export interface ClaudeStreamState {
   /** The assistant's text, its messages separated by blank lines. */
   reply: string;
+  /** Claude's latest thinking: sometimes it writes its answer there and no text, which Claude Desktop shows. */
+  thinking: string;
   /** Tool activity worth showing ("Read src/a.ts", "Added a draft on src/a.ts:42"). */
   activity: string[];
   /** The session the run wrote to, as Claude Code reports it. */
@@ -15,9 +17,9 @@ export interface ClaudeStreamState {
   tools: Record<string, number>;
 }
 
-export const EMPTY_STREAM: ClaudeStreamState = { reply: '', activity: [], sessionId: null, costUsd: null, error: null, done: false, tools: {} };
+export const EMPTY_STREAM: ClaudeStreamState = { reply: '', thinking: '', activity: [], sessionId: null, costUsd: null, error: null, done: false, tools: {} };
 
-type Block = { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean };
+type Block = { type: string; text?: string; thinking?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean };
 type Message =
   | { type: 'system'; subtype?: string; session_id?: string }
   | { type: 'assistant'; message?: { content?: Block[] } }
@@ -79,6 +81,14 @@ export function describeTool(name: string, input: Record<string, unknown>): stri
   }
 }
 
+/**
+ * A text block without the “[Ended turn with no further output]” Claude sometimes writes at the end of a turn, after
+ * offering choices: it's not meant for the user.
+ */
+function withoutPlaceholder(text: string): string {
+  return text.replace(/\s*\[Ended turn with no further output\]\s*$/, '').trim();
+}
+
 /** Folds one stdout line into the state; lines that aren't JSON messages are ignored. */
 export function parseClaudeLine(state: ClaudeStreamState, line: string): ClaudeStreamState {
   let msg: Message;
@@ -100,7 +110,9 @@ function fold(state: ClaudeStreamState, msg: Message): ClaudeStreamState {
   if (msg.type === 'assistant') {
     let next = state;
     for (const block of msg.message?.content ?? []) {
-      if (block.type === 'text' && block.text?.trim()) next = { ...next, reply: next.reply ? `${next.reply}\n\n${block.text.trim()}` : block.text.trim() };
+      const said = block.type === 'text' ? withoutPlaceholder(block.text ?? '') : '';
+      if (said) next = { ...next, reply: next.reply ? `${next.reply}\n\n${said}` : said };
+      if (block.type === 'thinking' && block.thinking?.trim()) next = { ...next, thinking: block.thinking.trim() };
       if (block.type === 'tool_use' && block.name) {
         const label = describeTool(block.name, block.input ?? {});
         if (label) next = { ...next, activity: [...next.activity, label], tools: block.id ? { ...next.tools, [block.id]: next.activity.length } : next.tools };
@@ -123,7 +135,7 @@ function fold(state: ClaudeStreamState, msg: Message): ClaudeStreamState {
       done: true,
       sessionId: msg.session_id ?? state.sessionId,
       costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : state.costUsd,
-      reply: state.reply || (failed ? '' : str(msg.result)),
+      reply: state.reply || (failed ? '' : withoutPlaceholder(str(msg.result))),
       error: failed ? str(msg.result) || msg.errors?.join('\n') || `Claude stopped (${msg.subtype ?? 'error'}).` : null,
     };
   }

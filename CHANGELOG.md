@@ -5,6 +5,9 @@
 ### Fixes
 
 - **Hide viewed hides a file you mark viewed every time** ([#26](https://github.com/stefan-schweiger/pr-review/issues/26)). The file you last went to (from the file tree, J and K, a comment or Claude’s answer) stayed listed, folded, while the others went away.
+- **Claude’s answer shows when it offers choices** ([#23](https://github.com/stefan-schweiger/pr-review/issues/23)). When Claude wrote its answer only in its thinking, the app showed “[Ended turn with no further output]” in its place; it now shows the answer, as Claude Desktop does, and never that line. What a choice sends wraps to three lines, all of it in the tooltip.
+- **A subagent’s report stays in Claude’s answer** ([#24](https://github.com/stefan-schweiger/pr-review/issues/24)), listed under what Claude did as “A subagent reported back”, instead of showing as a message you sent and cutting the answer in two. The same goes for a message from another Claude session.
+- **Commit changes lists many files in full** ([#22](https://github.com/stefan-schweiger/pr-review/issues/22)): the list scrolls instead of squashing each path.
 
 ## 0.5.0
 

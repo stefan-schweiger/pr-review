@@ -239,8 +239,9 @@ export function CommitDialog({ snapshot }: { snapshot: PrSnapshot }) {
         </div>
         <div className="flex flex-col gap-3 px-4 py-3">
           <ul aria-label="Files to commit" className="flex flex-col gap-0.5 text-[12px] font-mono text-muted max-h-40 overflow-y-auto">
+            {/* shrink-0: truncate's overflow lets a row shrink, so a long list squashed them instead of scrolling. */}
             {shown.map((p) => (
-              <li key={p} className="truncate" title={p}>
+              <li key={p} className="shrink-0 truncate" title={p}>
                 {p}
               </li>
             ))}

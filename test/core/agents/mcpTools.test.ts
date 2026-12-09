@@ -121,7 +121,7 @@ describe('PR Review MCP tools', () => {
   it('offer_choices takes a short question and up to four actions, and tells Claude to answer first if it has not', async () => {
     const { call } = await connect(fakeBridge().bridge);
     const ok = await call('offer_choices', { question: 'Add this to your review?', choices: [{ label: 'Add as a review comment', prompt: 'Add that as a review comment.' }] });
-    expect(ok).toEqual({ isError: false, text: expect.stringContaining('If your reply doesn’t answer the user’s question in full yet, answer it now; otherwise end your turn') });
+    expect(ok).toEqual({ isError: false, text: expect.stringContaining('If your reply doesn’t answer the user’s question in full yet, answer it now. Don’t describe the buttons.') });
     // A choice that does nothing came with every offer made in place of an answer: it's turned down, with why.
     const no = await call('offer_choices', { question: 'Leave a comment?', choices: [{ label: 'Yes, leave a comment', prompt: 'Yes, write it.' }, { label: 'No', prompt: null }] });
     expect(no.isError).toBe(true);

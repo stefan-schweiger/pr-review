@@ -275,7 +275,8 @@ export function registerReviewTools(server: McpServer, bridge: ReviewBridge, ori
         );
       }
       return text(
-        'PR Review shows these as buttons under your answer. If your reply doesn’t answer the user’s question in full yet, answer it now; otherwise end your turn without another word (don’t describe the buttons). The choice the user clicks arrives as their next message.',
+        // Not “end your turn without another word”: Claude took that as text to write, “[Ended turn with no further output]”.
+        'Shown as buttons under your answer; the choice the user clicks arrives as their next message. If your reply doesn’t answer the user’s question in full yet, answer it now. Don’t describe the buttons.',
       );
     },
   );

@@ -118,7 +118,7 @@ function ChoiceCard({ question, choices, note, keys, onDismiss, children }: { qu
           type="button"
           aria-label={c.label}
           disabled={c.disabled}
-          title={c.disabled ? c.disabledWhy : undefined}
+          title={c.disabled ? c.disabledWhy : c.detail}
           onClick={c.choose}
           className="group flex items-center gap-3 px-3.5 py-2.5 border-t border-line text-left hover:bg-raised-2 disabled:opacity-50 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
         >
@@ -127,7 +127,8 @@ function ChoiceCard({ question, choices, note, keys, onDismiss, children }: { qu
           </span>
           <span className="flex-1 min-w-0 flex flex-col">
             <span className="text-[13px] font-medium text-fg">{c.label}</span>
-            {c.detail && <span className="text-[11.5px] text-muted truncate">{c.detail}</span>}
+            {/* A few lines, so what a choice sends can be read; all of it in the tooltip. */}
+            {c.detail && <span className="text-[11.5px] text-muted line-clamp-3 [overflow-wrap:anywhere]">{c.detail}</span>}
           </span>
           <span aria-hidden="true" className="text-muted opacity-0 group-hover:opacity-100 group-disabled:opacity-0">
             <Icon name="chevron" size={12} rotate={-90} />

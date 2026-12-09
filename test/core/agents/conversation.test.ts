@@ -94,6 +94,25 @@ describe('buildConversation', () => {
     expect(answered[0]).toMatchObject({ done: true, reply: 'An agent is looking; I’ll say when it’s done.\n\nThree places call it: …' });
   });
 
+  it('keeps a subagent’s report, or another session’s message, in the answer it arrived in, not as a prompt', () => {
+    const report = '<agent-message from="a900cc4e">\n[Subagent hand-back] The text below is the final report of a subagent…\n  ## Findings\n</agent-message>';
+    const [ex, ...rest] = buildConversation([
+      user('Who calls it?'),
+      say('Asking an agent.'),
+      user(report, { isQueuedCommand: true }),
+      say('It found three callers.', 'end_turn'),
+      user('Another Claude session sent a message:\n<agent-message from="b12">\nHello\n</agent-message>'),
+      say('Noted.', 'end_turn'),
+    ]);
+    expect(rest).toEqual([]);
+    expect(ex).toMatchObject({
+      request: { prompt: 'Who calls it?' },
+      activity: ['A subagent reported back', 'Another Claude session sent a message'],
+      reply: 'Asking an agent.\n\nIt found three callers.\n\nNoted.',
+      done: true,
+    });
+  });
+
   it('describes a command run in the background, and one that finished without a summary', () => {
     const [ex] = buildConversation([
       user('Run the tests'),
@@ -112,6 +131,17 @@ describe('buildConversation', () => {
     expect(ex).toMatchObject({ offer, activity: [], reply: 'No: five are missing.', done: true });
     const [broken] = buildConversation([user('x'), tool('t1', 'mcp__pr-review__offer_choices', { question: 'Huh?', choices: [{ label: '' }] })]);
     expect(broken?.offer).toBeNull();
+  });
+
+  it('shows an answer Claude wrote only in its thinking, once the turn is over, without its “[Ended turn…]” line', () => {
+    const think = (thinking: string): SessionLine => ({ type: 'assistant', uuid: `th${thinking.length}`, message: { content: [{ type: 'thinking', thinking }], stop_reason: 'tool_use' } });
+    const offer = { question: 'Add it?', choices: [{ label: 'Add as a comment', prompt: 'Add that as a review comment.' }] };
+    const lines = [user('Is the list complete?'), think('Checking the processors first.'), think('No: five processors are missing from the list.'), tool('t9', 'mcp__pr-review__offer_choices', offer), result('t9', 'Shown as buttons…')];
+    expect(buildConversation(lines)[0]).toMatchObject({ reply: '', done: false });
+    const [ex] = buildConversation([...lines, say('[Ended turn with no further output]', 'end_turn')]);
+    expect(ex).toMatchObject({ reply: 'No: five processors are missing from the list.', offer, done: true });
+    const [said] = buildConversation([user('x'), think('Thinking.'), say('The answer.\n\n[Ended turn with no further output]', 'end_turn')]);
+    expect(said?.reply).toBe('The answer.');
   });
 
   it('counts an answer as finished when the next question was queued into its turn, but not one you stopped', () => {
