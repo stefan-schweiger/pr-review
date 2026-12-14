@@ -117,10 +117,18 @@ function ContentTabs({ snapshot }: { snapshot: PrSnapshot }) {
   );
 }
 
-/** Comments on files that left the PR and whose line couldn't be found; otherwise no file section would show them. */
+/** The stray comments' fold in `ui.collapsed`, beside the files' paths: no file's path starts with a slash. */
+const STRAY_KEY = '/stray-comments';
+
+/**
+ * Comments on files that left the PR and whose line couldn't be found; otherwise no file section would show them. Folds
+ * like a file, to its header, so they needn't fill the screen above the files.
+ */
 function StrayComments({ snapshot }: { snapshot: PrSnapshot }) {
   const ui = usePrUi(snapshot.key);
   const hideResolved = usePrefs((p) => p.hideResolved);
+  const section = useRef<HTMLElement>(null);
+  const header = useRef<HTMLDivElement>(null);
   const byPath = useMemo(() => {
     const map = new Map<string, ReturnType<typeof strayThreads>>();
     for (const t of strayThreads(snapshot)) {
@@ -131,26 +139,45 @@ function StrayComments({ snapshot }: { snapshot: PrSnapshot }) {
   }, [snapshot, hideResolved, ui.focusThread]);
   if (byPath.length === 0) return null;
   const count = byPath.reduce((n, [, list]) => n + list.length, 0);
+  const folded = ui.collapsed[STRAY_KEY] === true;
+  // As a file does: folding it while you're scrolled into it (its header pinned) brings its header back to the top.
+  const fold = () => {
+    const pinned = !folded && section.current && header.current ? header.current.getBoundingClientRect().top > section.current.getBoundingClientRect().top + 1 : false;
+    updateUi(snapshot.key, (u) => ({ collapsed: { ...u.collapsed, [STRAY_KEY]: !folded } }));
+    if (pinned) requestAnimationFrame(() => section.current?.scrollIntoView({ block: 'start' }));
+  };
   return (
-    <section aria-label="Comments on code no longer in this PR" className="border border-warn-line rounded-[9px] bg-panel overflow-clip">
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 py-2 bg-subtle border-b border-line-2">
-        <strong className="text-strong font-semibold">Comments on code that's no longer in this PR</strong>
+    <section ref={section} aria-label="Comments on code no longer in this PR" className="border border-warn-line rounded-[9px] bg-panel overflow-clip">
+      <div ref={header} className={cx('sticky top-0 z-10 flex items-center gap-x-2.5 px-3 py-2 bg-subtle whitespace-nowrap', !folded && 'border-b border-line-2')}>
+        <button
+          type="button"
+          aria-label={folded ? 'Expand comments on code no longer in this PR' : 'Collapse comments on code no longer in this PR'}
+          onClick={fold}
+          className="grid place-items-center w-[22px] h-[22px] rounded text-muted hover:text-fg cursor-pointer"
+        >
+          <Icon name="chevron" size={13} rotate={folded ? -90 : 0} />
+        </button>
+        <strong className="text-strong font-semibold truncate">Comments on code that’s no longer in this PR</strong>
         <span className="text-muted text-[12px]">{count}</span>
-        <span className="text-muted text-[12px] basis-full">Their file was deleted, renamed or split, and the commented line couldn't be found in the current code.</span>
       </div>
-      <div className="flex flex-col gap-4 p-3">
-        {byPath.map(([path, threads]) => (
-          <div key={path} id={`file-${path}`} className="flex flex-col gap-2">
-            <div className="flex items-center gap-1.5 font-mono text-[12px] text-muted min-w-0">
-              <FileIcon path={path} size={14} />
-              <span className="truncate">{path}</span>
-            </div>
-            {threads.map((t) => (
-              <ThreadCard key={t.id} snapshot={snapshot} thread={t} focused={ui.focusThread === t.id} wide />
+      {!folded && (
+        <>
+          <p className="px-3 pt-2.5 text-muted text-[12px]">Their file was deleted, renamed or split, and the commented line couldn’t be found in the current code.</p>
+          <div className="flex flex-col gap-4 p-3">
+            {byPath.map(([path, threads]) => (
+              <div key={path} id={`file-${path}`} className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5 font-mono text-[12px] text-muted min-w-0">
+                  <FileIcon path={path} size={14} />
+                  <span className="truncate">{path}</span>
+                </div>
+                {threads.map((t) => (
+                  <ThreadCard key={t.id} snapshot={snapshot} thread={t} focused={ui.focusThread === t.id} wide />
+                ))}
+              </div>
             ))}
           </div>
-        ))}
-      </div>
+        </>
+      )}
     </section>
   );
 }
@@ -171,8 +198,12 @@ function AllChanges({ snapshot }: { snapshot: PrSnapshot }) {
     const threadId = ui.focusThread;
     const elementId = ui.focusElement;
     if (!path) return;
-    // Unfolded, also when it's folded for being viewed (no entry yet), so the thread or line is there to show.
-    if (ui.collapsed[path] !== false) updateUi(snapshot.key, (u) => ({ collapsed: { ...u.collapsed, [path]: false } }));
+    // Unfolded, also when it's folded for being viewed (no entry yet), so the thread or line is there to show; and the
+    // comments on code no longer in the PR, when that's where it is.
+    const unfold: Record<string, false> = {};
+    if (ui.collapsed[path] !== false) unfold[path] = false;
+    if (ui.collapsed[STRAY_KEY] && strayThreads(snapshot).some((t) => t.anchor.path === path)) unfold[STRAY_KEY] = false;
+    if (Object.keys(unfold).length > 0) updateUi(snapshot.key, (u) => ({ collapsed: { ...u.collapsed, ...unfold } }));
     const content = list.current;
     const scroller = content?.closest<HTMLElement>('.overflow-y-auto') ?? null;
     // Sections load lazily as they near the viewport, and the target's own diff loads too, so heights keep changing

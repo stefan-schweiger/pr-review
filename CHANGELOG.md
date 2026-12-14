@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **“Comments on code that’s no longer in this PR” folds like a file** ([#28](https://github.com/stefan-schweiger/pr-review/issues/28)): its chevron folds it to one line with the count, so the comments needn’t fill the screen before the first file. It stays folded, and going to one of its comments (from the comments panel or the file tree) unfolds it.
+
+### Fixes
+
+- **Long comments in the comments panel have their Show more again.** When the panel opened on Claude (as it does now for a pull request you left that way), the comments behind it were measured while hidden, so a long one was cut off with no way to read the rest. It’s also measured again as you resize the panel.
+
 ## 0.6.1
 
 ### Fixes

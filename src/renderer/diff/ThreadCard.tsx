@@ -198,9 +198,17 @@ function CommentItem({ snapshot, comment, reply, clamp, onQuote }: { snapshot: P
   const [editing, setEditing] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
   const body = useRef<HTMLDivElement>(null);
+  // Measured again as its size changes, not only once: the comments can start hidden (behind the Claude tab), where
+  // nothing has a size, and the panel can be resized or an image load. Not while expanded, where nothing overflows.
   useEffect(() => {
-    if (clamp && body.current) setOverflowing(body.current.scrollHeight > body.current.clientHeight + 4);
-  }, [clamp, comment.bodyHTML]);
+    const el = body.current;
+    if (!clamp || expanded || !el) return;
+    const measure = () => setOverflowing(el.scrollHeight > el.clientHeight + 4);
+    measure();
+    const resizes = new ResizeObserver(measure);
+    resizes.observe(el);
+    return () => resizes.disconnect();
+  }, [clamp, expanded, comment.bodyHTML]);
   const menu = async () => {
     const items: ContextMenuItem[] = [
       ...(comment.viewerCanUpdate ? [{ id: 'edit', label: 'Edit' }, 'separator' as const] : []),

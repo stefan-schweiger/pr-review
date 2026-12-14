@@ -62,13 +62,17 @@ function makeFixture(): Fixture {
 /** A test can hold the next review submission until it says so, then let it through (null) or fail it with a message. */
 const hold: { submit: Promise<string | null> | null } = { submit: null };
 
+/** A test can add a thread on a file that isn't in the pull request (so other tests' counts stay as they are). */
+const stray = { on: false };
+
 function mockGitHub(fx: Fixture, received: { query: string; vars: Record<string, unknown> }[]): Server {
-  const comment = (id: string, body: string, original: string, hunk: string) => ({
+  // A long comment (more paragraphs than its body says) shows clamped in the comments panel, with Show more.
+  const comment = (id: string, body: string, original: string, hunk: string, more = '') => ({
     id,
     databaseId: 1,
     url: `https://github.com/acme/demo/pull/1#discussion_${id}`,
     body,
-    bodyHTML: `<p>${body}</p>`,
+    bodyHTML: `<p>${body}</p>${more}`,
     diffHunk: hunk,
     createdAt: '2026-11-01T10:00:00Z',
     state: 'SUBMITTED',
@@ -92,13 +96,20 @@ function mockGitHub(fx: Fixture, received: { query: string; vars: Record<string,
       startLine: null,
       originalLine: 4,
       originalStartLine: null,
-      comments: { nodes: [comment('C1', 'Can items be negative here?', fx.v1, '@@ -1,6 +1,6 @@\n export function total(items: number[]): number {\n   let sum = 0;\n   for (const i of items) {\n     sum += i;')] },
+      comments: { nodes: [comment('C1', 'Can items be negative here?', fx.v1, '@@ -1,6 +1,6 @@\n export function total(items: number[]): number {\n   let sum = 0;\n   for (const i of items) {\n     sum += i;', ['Refunds come in as negative items.', 'A refund larger than the order would make the total negative.', 'The receipt would then show a negative amount to pay.', 'Checkout rejects negative totals, so the order would fail there.', 'Clamping here keeps that from happening.', 'Or reject negative items before the loop.'].map((p) => `<p>${p}</p>`).join(''))] },
     },
   ];
+  const strayThread = {
+    ...threads[0]!,
+    id: 'T_stray',
+    path: 'src/legacy.ts',
+    originalLine: 2,
+    comments: { nodes: [comment('C_stray', 'Is this still used anywhere?', fx.v1, '@@ -0,0 +1,3 @@\n+export const legacy = 1;\n+export const older = 2;')] },
+  };
   const data = (q: string): unknown => {
     if (q.includes('viewer {') && !q.includes('pullRequest')) return { viewer: { login: 'reviewer' } };
     if (q.includes('search(')) return { search: { issueCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } };
-    if (q.includes('reviewThreads(')) return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: threads } } } };
+    if (q.includes('reviewThreads(')) return { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: stray.on ? [...threads, strayThread] : threads } } } };
     if (q.includes('viewerViewedState')) return { repository: { pullRequest: { files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: 'src/calc.ts', viewerViewedState: 'UNVIEWED' }] } } } };
     if (q.includes('pending: reviews')) return { repository: { pullRequest: { pending: { nodes: [] }, last: { nodes: [] } } } };
     if (q.includes('timelineItems')) return { repository: { pullRequest: { comments: { nodes: [] }, reviews: { nodes: [] }, timelineItems: { nodes: [] } } } };
@@ -1169,8 +1180,12 @@ test('with Hide viewed on, a file marked viewed goes away, also the one you went
 test('a window reopened from the Dock shows the pull request that was open', async () => {
   // macOS keeps the app (and the pull request's session) running when the last window closes; elsewhere it quits.
   test.skip(process.platform !== 'darwin', 'Closing the last window quits the app outside macOS.');
-  // The pull request opens again as you left it: here, Unified.
+  // The pull request opens again as you left it: here, Unified, with Claude in the side panel.
   await win.getByRole('group', { name: 'Diff layout' }).getByRole('button', { name: 'Unified' }).click();
+  const sidePanels = () => win.getByRole('navigation', { name: 'Side panels' });
+  // Its icon toggles: only when Claude isn't already showing.
+  if (!(await win.getByRole('region', { name: 'Claude' }).isVisible())) await sidePanels().getByRole('button', { name: /^Claude\b/ }).click();
+  await expect(win.getByRole('region', { name: 'Claude' })).toBeVisible();
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
   await expect.poll(() => app.windows().length).toBe(0);
   const reopened = app.waitForEvent('window');
@@ -1180,4 +1195,31 @@ test('a window reopened from the Dock shows the pull request that was open', asy
   await expect(win.getByRole('heading', { name: 'Apply loyalty discount' })).toBeVisible({ timeout: 20_000 });
   await expect(win.getByText('Opening pull request…')).toBeHidden();
   await expect(win.getByRole('group', { name: 'Diff layout' }).getByRole('button', { name: 'Unified' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(win.getByRole('region', { name: 'Claude' })).toBeVisible();
+  // The comments started hidden behind Claude: a long one still gets its Show more once they show.
+  await sidePanels().getByRole('button', { name: /^Comments/ }).click();
+  const comments = win.getByRole('region', { name: 'Comments' });
+  await expect(comments.getByText('Can items be negative here?')).toBeVisible();
+  await comments.getByRole('button', { name: 'Show more' }).click();
+  await expect(comments.getByText('Or reject negative items before the loop.')).toBeVisible();
+  await expect(comments.getByRole('button', { name: 'Show less' })).toBeVisible();
+});
+
+test('the comments on code no longer in the pull request fold like a file, and unfold when you go to one of them', async () => {
+  stray.on = true;
+  const refresh = win.getByRole('contentinfo').getByRole('button', { name: 'Refresh' });
+  await refresh.click();
+  const section = win.getByRole('region', { name: 'Comments on code no longer in this PR' });
+  const text = section.getByText('Is this still used anywhere?');
+  await expect(text).toBeVisible({ timeout: 20_000 });
+  await section.getByRole('button', { name: 'Collapse comments on code no longer in this PR' }).click();
+  await expect(text).toHaveCount(0);
+  await expect(section).toContainText('Comments on code that’s no longer in this PR1');
+  // Going to one of its comments, here from the comments panel, unfolds it.
+  await win.getByRole('region', { name: 'Comments' }).getByRole('button', { name: 'Show src/legacy.ts in Files' }).click();
+  await expect(text).toBeVisible();
+  await expect(section.getByRole('button', { name: 'Collapse comments on code no longer in this PR' })).toBeVisible();
+  stray.on = false;
+  await refresh.click();
+  await expect(section).toHaveCount(0);
 });

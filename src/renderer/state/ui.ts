@@ -44,6 +44,7 @@ export interface PrUi {
   focusSeq: number;
   /** The file you went to (`focusPath`) has been marked viewed since: Hide viewed hides it again, like any other. */
   focusMarkedViewed: boolean;
+  /** Files folded or unfolded by hand, by path, and the comments on code no longer in the PR (`STRAY_KEY` in FilesView). */
   collapsed: Record<string, boolean>;
   /** File tree folders opened or closed by hand; the rest follow `foldAll`, or else the tree's default. */
   folders: Record<string, boolean>;
